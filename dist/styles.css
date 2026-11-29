@@ -166,8 +166,6 @@
   overflow: hidden;
   overscroll-behavior: none;
   background-color: var(--mc-bg);
-  background-image: radial-gradient(circle, var(--mc-dot) 1px, transparent 1px);
-  background-size: 24px 24px;
   user-select: none;
   -webkit-user-select: none;
   touch-action: none;
@@ -176,6 +174,16 @@
 
 .mc-root[data-mc-dragging='true'] {
   cursor: grabbing;
+}
+
+/* Dot grid on its own composited layer: panning shifts it by transform (one pitch of overscan). */
+.mc-grid {
+  position: absolute;
+  inset: -24px;
+  pointer-events: none;
+  will-change: transform;
+  background-image: radial-gradient(circle, var(--mc-dot) 1px, transparent 1px);
+  background-size: 24px 24px;
 }
 
 /* Note mode cursor: sticky-note icon with an exact top-right pointer tip at (21, 3) */

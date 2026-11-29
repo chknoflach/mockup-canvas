@@ -1,9 +1,14 @@
 // @vitest-environment jsdom
-/// <reference types="vite/client" />
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mountMockupCanvas } from '../src/canvas'
-import stylesCss from '../src/styles.css?raw'
+import { GROUP_HEADER_GAP, GROUP_HEADER_HEIGHT } from '../src/layout'
 import type { CanvasNote, CanvasPage, CanvasPersistedState } from '../src/types'
+
+// Read from disk: vitest serves `?raw` CSS imports as an empty string, which would make CSS checks vacuous.
+const stylesCss = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../src/styles.css'), 'utf8')
 
 const PAGES: CanvasPage[] = [
   {
@@ -586,11 +591,12 @@ describe('mountMockupCanvas', () => {
       container.querySelector('[data-mc-page-source="sidebar"][data-mc-page-id="checkout"]')!.getAttribute('aria-current'),
     ).toBe('page')
 
-    // Structural change (A.2 resized): page re-renders, viewport and static/active modes persist.
+    // Structural change (A.2 resized): cards are patched in place, viewport and static/active modes persist.
     const resized = structuredClone(next)
     resized[0]!.groups[0]!.items[1]!.height = 700
     handle.setPages(resized)
-    expect(iframeOf('A.1')).not.toBe(a1)
+    expect(iframeOf('A.1')).toBe(a1)
+    expect(iframeOf('A.2')).toBe(a2)
     expect(container.querySelector('[data-mc-mockup-id="A.2"] .mc-frame')!.getAttribute('style')).toContain(
       'height: 700px',
     )
@@ -702,7 +708,191 @@ describe('mountMockupCanvas', () => {
     handle.destroy()
   })
 
+  it('writes zoom scale to sessionStorage only when it changes, never while panning', () => {
+    const container = document.getElementById('root')!
+    const handle = mountMockupCanvas(container, { pages: PAGES, stateEndpoint: false })
+    const rootEl = container.querySelector('.mc-root')!
+    const setItem = vi.spyOn(Storage.prototype, 'setItem')
+    try {
+      for (let i = 0; i < 5; i += 1) {
+        rootEl.dispatchEvent(new WheelEvent('wheel', { deltaX: 30, deltaY: 20, cancelable: true }))
+      }
+      expect(setItem).not.toHaveBeenCalled()
+
+      rootEl.dispatchEvent(
+        new WheelEvent('wheel', { ctrlKey: true, deltaY: -60, clientX: 500, clientY: 300, cancelable: true }),
+      )
+      expect(setItem).toHaveBeenCalledTimes(1)
+      expect(Number(window.sessionStorage.getItem('mockup-canvas:scale'))).toBeCloseTo(handle.getViewport().scale, 6)
+    } finally {
+      setItem.mockRestore()
+      handle.destroy()
+    }
+  })
+
+  it('flushes viewport DOM once per animation frame and shifts the dot grid by translate3d', () => {
+    const frames: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb))
+    vi.stubGlobal('cancelAnimationFrame', () => {})
+    try {
+      const container = document.getElementById('root')!
+      const handle = mountMockupCanvas(container, { pages: PAGES, stateEndpoint: false })
+      const rootEl = container.querySelector<HTMLElement>('.mc-root')!
+      const world = container.querySelector<HTMLElement>('.mc-world')!
+      const grid = rootEl.querySelector<HTMLElement>(':scope > .mc-grid')!
+      expect(grid.getAttribute('aria-hidden')).toBe('true')
+      expect(grid.nextElementSibling).toBe(world)
+
+      // Initial mount flushes synchronously.
+      const initialTransform = world.style.transform
+      expect(initialTransform).toContain('translate3d(')
+      expect(frames).toHaveLength(0)
+
+      // A burst of pans updates state immediately but schedules a single frame.
+      for (let i = 0; i < 3; i += 1) {
+        rootEl.dispatchEvent(new WheelEvent('wheel', { deltaX: 50, deltaY: 30, cancelable: true }))
+      }
+      const vp = handle.getViewport()
+      expect(frames).toHaveLength(1)
+      expect(world.style.transform).toBe(initialTransform)
+      frames.shift()!(performance.now())
+      expect(world.style.transform).toBe(`translate3d(${vp.tx}px, ${vp.ty}px, 0) scale(${vp.scale})`)
+
+      const mod = (v: number) => Math.round(((v % 24) + 24) % 24) % 24
+      expect(grid.style.transform).toBe(`translate3d(${mod(vp.tx)}px, ${mod(vp.ty)}px, 0)`)
+      expect(mod(vp.tx)).toBeGreaterThanOrEqual(0)
+      expect(mod(vp.tx)).toBeLessThan(24)
+      expect(rootEl.style.backgroundPosition).toBe('')
+      handle.destroy()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('puts the dot grid on its own layer with overscan and lazy-loads iframes', () => {
+    expect(stylesCss).toMatch(/\.mc-grid\s*\{[^}]*inset:\s*-24px[^}]*will-change:\s*transform[^}]*background-size:\s*24px 24px/)
+    expect(stylesCss).not.toMatch(/\.mc-root\s*\{[^}]*background-image/)
+
+    const container = document.getElementById('root')!
+    const handle = mountMockupCanvas(container, { pages: PAGES, stateEndpoint: false })
+    const iframes = Array.from(container.querySelectorAll('iframe'))
+    expect(iframes).toHaveLength(3)
+    for (const iframe of iframes) expect(iframe.getAttribute('loading')).toBe('lazy')
+    handle.destroy()
+  })
+
+  it('setPages() reuses unchanged cards when boards are added, removed, moved or retitled', () => {
+    const pages = structuredClone(PAGES)
+    let cleanups = 0
+    pages[0]!.groups[1]!.items.push({
+      id: 'B.2',
+      title: 'Rendered',
+      width: 300,
+      height: 200,
+      render: (host) => {
+        host.textContent = 'rendered'
+        return () => {
+          cleanups += 1
+        }
+      },
+    })
+    const container = document.getElementById('root')!
+    const handle = mountMockupCanvas(container, { pages, stateEndpoint: false })
+    const card = (id: string) => container.querySelector<HTMLElement>(`[data-mc-mockup-id="${id}"]`)
+    const iframeOf = (id: string) => card(id)?.querySelector('iframe') ?? null
+    const [a1, a2, b1] = ['A.1', 'A.2', 'B.1'].map(iframeOf)
+    const [a1Card, b1Card, b2Card] = ['A.1', 'B.1', 'B.2'].map(card)
+    const srcSets = new Map<HTMLIFrameElement, number>()
+    for (const frame of [a1, a2, b1]) {
+      const desc = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'src')!
+      Object.defineProperty(frame, 'src', {
+        get: () => desc.get!.call(frame),
+        set: (v: string) => {
+          srcSets.set(frame!, (srcSets.get(frame!) ?? 0) + 1)
+          desc.set!.call(frame, v)
+        },
+      })
+    }
+    handle.setMockupMode('A.1', 'active')
+    const vp = handle.getViewport()
+
+    const next = structuredClone(PAGES)
+    // Remove A.2, retitle A.1, move B.1 into a new first group, add D.1, change only B.1's src.
+    const b1Item = { ...next[0]!.groups[1]!.items[0]!, src: '?state=card-form&v=2' }
+    next[0]!.groups = [
+      { title: 'Moved', items: [b1Item] },
+      {
+        title: 'Order summary',
+        items: [
+          { ...next[0]!.groups[0]!.items[0]!, title: 'Default (wide)' },
+          { id: 'D.1', title: 'New', width: 400, height: 300, src: '?state=new' },
+        ],
+      },
+      { title: 'Payment states', items: [pages[0]!.groups[1]!.items[1]!] },
+    ]
+    handle.setPages(next)
+
+    expect(card('A.1')).toBe(a1Card)
+    expect(card('B.1')).toBe(b1Card)
+    expect(card('B.2')).toBe(b2Card)
+    expect(iframeOf('A.1')).toBe(a1)
+    expect(iframeOf('B.1')).toBe(b1)
+    expect(card('A.2')).toBeNull()
+    expect(cleanups).toBe(0)
+    expect(srcSets.get(a1!)).toBeUndefined()
+    expect(srcSets.get(b1!)).toBe(1)
+    expect(b1!.getAttribute('src')).toBe('?state=card-form&v=2')
+
+    expect(card('A.1')!.querySelector('.mc-mockup-title')!.textContent).toBe('Default (wide)')
+    expect(a1!.title).toBe('A.1 Default (wide)')
+    expect(card('A.1')!.dataset.mcMode).toBe('active')
+    expect(card('B.1')!.style.top).toBe(`${GROUP_HEADER_HEIGHT + GROUP_HEADER_GAP}px`)
+    expect(iframeOf('D.1')!.getAttribute('loading')).toBe('lazy')
+    expect(Array.from(container.querySelectorAll('.mc-group-header')).map((h) => h.textContent)).toEqual([
+      'Moved',
+      'Order summary',
+      'Payment states',
+    ])
+    expect(container.querySelectorAll('.mc-mockup')).toHaveLength(4)
+    expect(handle.getViewport()).toEqual(vp)
+
+    // Dropping only the render board runs only its own cleanup.
+    next[0]!.groups.pop()
+    handle.setPages(next)
+    expect(card('B.2')).toBeNull()
+    expect(cleanups).toBe(1)
+    expect(iframeOf('A.1')).toBe(a1)
+
+    handle.destroy()
+  })
+
+  it('setPages() keeps an open note popover on a surviving board and closes it when the board goes', () => {
+    const container = document.getElementById('root')!
+    const handle = mountMockupCanvas(container, { pages: PAGES, stateEndpoint: false })
+    handle.setNoteMode(true)
+    const shield = container.querySelector<HTMLElement>('[data-mc-mockup-id="A.2"] .mc-static-shield')!
+    shield.dispatchEvent(new MouseEvent('pointerdown', { button: 0, clientX: 50, clientY: 60, bubbles: true }))
+    const popover = container.querySelector<HTMLElement>('.mc-note-popover')!
+    const input = container.querySelector<HTMLTextAreaElement>('.mc-note-input')!
+    input.value = 'draft'
+
+    const retitled = structuredClone(PAGES)
+    retitled[0]!.groups[0]!.items[0]!.title = 'Renamed'
+    handle.setPages(retitled)
+    expect(popover.hidden).toBe(false)
+    expect(input.value).toBe('draft')
+    expect(container.querySelector('[data-mc-note-draft="true"]')).not.toBeNull()
+
+    const removed = structuredClone(retitled)
+    removed[0]!.groups[0]!.items.splice(1, 1)
+    handle.setPages(removed)
+    expect(popover.hidden).toBe(true)
+
+    handle.destroy()
+  })
+
   it('contains zero blur() calls anywhere in styles.css', () => {
+    expect(stylesCss).toContain('.mc-root')
     expect(stylesCss).not.toMatch(/blur\s*\(/i)
   })
 })

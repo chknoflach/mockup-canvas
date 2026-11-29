@@ -2,6 +2,7 @@ import {
   computePageLayout,
   findSpatialNeighbor,
   type PageLayout,
+  type PositionedMockup,
   type SpatialDirection,
 } from './layout.js'
 import { createStateStore, inspectMockupElement, nextNoteLetter } from './notes.js'
@@ -74,10 +75,13 @@ const CHANGES_MODE_ICON_SVG = `<svg class="mc-changed-mode-icon" width="15" heig
 const ANIMATION_MS = 220
 const DEFAULT_STATE_ENDPOINT = '/__mockup-canvas/state'
 const STATE_POLL_MS = 3000
+/** Dot grid pitch in px; must match `.mc-grid` background-size and its negative inset in styles.css. */
+const GRID_PITCH = 24
 
 interface MockupDomEntry {
   el: HTMLElement
   idLink: HTMLAnchorElement
+  titleSpan: HTMLElement
   frame: HTMLElement
   hoverOutline: HTMLElement
   pinsLayer: HTMLElement
@@ -89,6 +93,8 @@ interface MockupDomEntry {
   baseSrc?: string
   /** The `item.render` the content was mounted with, compared by setPages(). */
   renderFn?: MockupItem['render']
+  /** Cleanup returned by `item.render`, run when this mockup alone is removed or replaced. */
+  cleanup?: () => void
   configChanged: boolean
   title: string
 }
@@ -124,6 +130,11 @@ export function mountMockupCanvas(
 
   const root = document.createElement('div')
   root.className = 'mc-root'
+
+  const grid = document.createElement('div')
+  grid.className = 'mc-grid'
+  grid.setAttribute('aria-hidden', 'true')
+  root.appendChild(grid)
 
   const world = document.createElement('div')
   world.className = 'mc-world'
@@ -385,8 +396,9 @@ export function mountMockupCanvas(
   const pageViewports = new Map<string, Viewport>()
   const mockupModes = new Map<string, MockupMode>()
   const mockupElements = new Map<string, MockupDomEntry>()
-  let activeCleanups: Array<() => void> = []
   let animRaf: number | null = null
+  let viewportRaf: number | null = null
+  let lastStoredScale: number | null = readStoredScale(storageKey)
   let shiftTapCandidate = false
   let shiftDownAt = 0
   let noteMode = false
@@ -460,16 +472,44 @@ export function mountMockupCanvas(
     popoverEl.style.top = `${Math.round(top)}px`
   }
 
-  function applyViewport(next: Viewport): void {
-    viewport = { tx: next.tx, ty: next.ty, scale: clampScale(next.scale) }
+  /** Write the current viewport to the DOM: world transform, grid offset, popover position. */
+  function flushViewport(): void {
+    viewportRaf = null
     world.style.transform = `translate3d(${viewport.tx}px, ${viewport.ty}px, 0) scale(${viewport.scale})`
-    root.style.backgroundPosition = `${viewport.tx}px ${viewport.ty}px`
+    // Grid spans GRID_PITCH past every edge, so an integer [0, GRID_PITCH) shift never exposes a gap or softens dots.
+    const gx = Math.round(((viewport.tx % GRID_PITCH) + GRID_PITCH) % GRID_PITCH) % GRID_PITCH
+    const gy = Math.round(((viewport.ty % GRID_PITCH) + GRID_PITCH) % GRID_PITCH) % GRID_PITCH
+    grid.style.transform = `translate3d(${gx}px, ${gy}px, 0)`
+    if (activePopover) {
+      positionPopover()
+    }
+  }
+
+  /**
+   * Update viewport state now (getViewport() sees it immediately); the DOM follows in one
+   * animation frame per burst of input, or synchronously when `sync` is set or rAF is missing.
+   */
+  function applyViewport(next: Viewport, sync = false): void {
+    viewport = { tx: next.tx, ty: next.ty, scale: clampScale(next.scale) }
     if (activePage) {
       pageViewports.set(activePage.id, viewport)
     }
-    writeStoredScale(viewport.scale, storageKey)
-    if (activePopover) {
-      positionPopover()
+    if (viewport.scale !== lastStoredScale) {
+      writeStoredScale(viewport.scale, storageKey)
+      lastStoredScale = viewport.scale
+    }
+    if (sync || typeof requestAnimationFrame !== 'function') {
+      cancelViewportFlush()
+      flushViewport()
+    } else if (viewportRaf === null) {
+      viewportRaf = requestAnimationFrame(flushViewport)
+    }
+  }
+
+  function cancelViewportFlush(): void {
+    if (viewportRaf !== null) {
+      cancelAnimationFrame(viewportRaf)
+      viewportRaf = null
     }
   }
 
@@ -490,8 +530,10 @@ export function mountMockupCanvas(
 
   function animateTo(target: Viewport, animate: boolean): void {
     cancelAnimation()
+    // Programmatic moves flush synchronously: jumps land with the page they belong to, and
+    // animation steps already run inside a frame. Only continuous input is rAF-batched.
     if (!animate || prefersReducedMotion() || typeof requestAnimationFrame !== 'function') {
-      applyViewport(target)
+      applyViewport(target, true)
       return
     }
     const start = { ...viewport }
@@ -499,7 +541,7 @@ export function mountMockupCanvas(
     const step = (now: number) => {
       const elapsed = now - startTime
       const progress = Math.min(1, elapsed / ANIMATION_MS)
-      applyViewport(interpolateViewport(start, target, progress))
+      applyViewport(interpolateViewport(start, target, progress), true)
       if (progress < 1) {
         animRaf = requestAnimationFrame(step)
       } else {
@@ -983,17 +1025,26 @@ export function mountMockupCanvas(
     }
   }
 
+  function runCleanup(entry: MockupDomEntry): void {
+    try {
+      entry.cleanup?.()
+    } catch {
+      // Keep teardown resilient.
+    }
+  }
+
+  /** Remove one mockup's card and run only its own cleanup. */
+  function removeMockup(id: string, entry: MockupDomEntry): void {
+    if (hoveredMockupId === id) clearHoverOutline()
+    runCleanup(entry)
+    entry.el.remove()
+    mockupElements.delete(id)
+  }
+
   function teardownPage(): void {
     clearHoverOutline()
     closePopover()
-    for (const cleanup of activeCleanups) {
-      try {
-        cleanup()
-      } catch {
-        // Keep teardown resilient.
-      }
-    }
-    activeCleanups = []
+    for (const entry of mockupElements.values()) runCleanup(entry)
     mockupElements.clear()
     world.replaceChildren()
   }
@@ -1017,154 +1068,207 @@ export function mountMockupCanvas(
     }
   }
 
-  function renderPage(page: CanvasPage): PageLayout {
-    teardownPage()
+  /** Build one mockup card (header, toggle, frame, content). Position, size and src come from updateMockupCard. */
+  function createMockupCard(pageId: string, item: MockupItem): MockupDomEntry {
+    const mode: MockupMode = mockupModes.get(item.id) ?? 'static'
+
+    const card = document.createElement('section')
+    card.className = 'mc-mockup'
+    card.dataset.mcMockupId = item.id
+    card.dataset.mcMode = mode
+
+    // Unified header
+    const header = document.createElement('header')
+    header.className = 'mc-mockup-header'
+
+    const meta = document.createElement('div')
+    meta.className = 'mc-mockup-meta'
+
+    const idLink = document.createElement('a')
+    idLink.className = 'mc-mockup-id'
+    idLink.textContent = item.id
+    idLink.dataset.mcInteractive = 'true'
+    idLink.addEventListener('click', (e) => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
+      e.preventDefault()
+      goTo({ pageId, mockupId: item.id, animate: true })
+    })
+
+    const titleSpan = document.createElement('span')
+    titleSpan.className = 'mc-mockup-title'
+
+    meta.append(idLink, titleSpan)
+
+    // Right-aligned static / active toggle (defaults to static)
+    const toggle = document.createElement('div')
+    toggle.className = 'mc-toggle'
+    toggle.setAttribute('role', 'group')
+    toggle.setAttribute('aria-label', `${item.id} interaction mode`)
+    toggle.dataset.mcInteractive = 'true'
+
+    const staticBtn = document.createElement('button')
+    staticBtn.type = 'button'
+    staticBtn.className = 'mc-toggle-btn'
+    staticBtn.dataset.mcValue = 'static'
+    staticBtn.textContent = 'Static'
+    staticBtn.setAttribute('aria-pressed', String(mode === 'static'))
+    staticBtn.addEventListener('click', () => setMockupMode(item.id, 'static'))
+
+    const activeBtn = document.createElement('button')
+    activeBtn.type = 'button'
+    activeBtn.className = 'mc-toggle-btn'
+    activeBtn.dataset.mcValue = 'active'
+    activeBtn.textContent = 'Active'
+    activeBtn.setAttribute('aria-pressed', String(mode === 'active'))
+    activeBtn.addEventListener('click', () => setMockupMode(item.id, 'active'))
+
+    toggle.append(staticBtn, activeBtn)
+    header.append(meta, toggle)
+
+    // Frame + static shield + note overlays
+    const frame = document.createElement('div')
+    frame.className = 'mc-frame'
+    frame.dataset.mcFrameMockupId = item.id
+
+    let iframe: HTMLIFrameElement | undefined
+    let contentHost: HTMLElement | undefined
+    let cleanup: (() => void) | undefined
+
+    if (item.render) {
+      contentHost = document.createElement('div')
+      contentHost.className = 'mc-frame-content'
+      if (mode === 'static') contentHost.setAttribute('inert', '')
+      const result = item.render(contentHost)
+      if (typeof result === 'function') cleanup = result
+      frame.appendChild(contentHost)
+    } else if (item.src) {
+      iframe = document.createElement('iframe')
+      iframe.className = 'mc-frame-content'
+      // Off-screen boards load only once panned near; must be set before src (in updateMockupCard).
+      iframe.setAttribute('loading', 'lazy')
+      iframe.tabIndex = mode === 'active' ? 0 : -1
+      frame.appendChild(iframe)
+    }
+
+    const shield = document.createElement('div')
+    shield.className = 'mc-static-shield'
+    shield.setAttribute('aria-hidden', 'true')
+    frame.appendChild(shield)
+
+    const hoverOutline = document.createElement('div')
+    hoverOutline.className = 'mc-hover-outline'
+    hoverOutline.hidden = true
+    frame.appendChild(hoverOutline)
+
+    const pinsLayer = document.createElement('div')
+    pinsLayer.className = 'mc-note-pins'
+    frame.appendChild(pinsLayer)
+
+    card.append(header, frame)
+
+    return {
+      el: card,
+      idLink,
+      titleSpan,
+      frame,
+      hoverOutline,
+      pinsLayer,
+      staticBtn,
+      activeBtn,
+      iframe,
+      contentHost,
+      renderFn: item.render,
+      cleanup,
+      configChanged: Boolean(item.changed),
+      title: item.title,
+    }
+  }
+
+  /** Apply an item's position, size, title and src to its card; an iframe reloads only when src changed. */
+  function updateMockupCard(pageId: string, entry: MockupDomEntry, pos: PositionedMockup): void {
+    const { item, rect } = pos
+    entry.el.style.left = `${rect.x}px`
+    entry.el.style.top = `${rect.y}px`
+    entry.el.style.width = `${rect.width}px`
+    entry.frame.style.width = `${item.width}px`
+    entry.frame.style.height = `${item.height}px`
+    entry.titleSpan.textContent = item.title
+    entry.title = item.title
+    entry.configChanged = Boolean(item.changed)
+    entry.idLink.href = buildDeepLink({ pageId, mockupId: item.id })
+    if (entry.iframe) {
+      entry.iframe.width = String(item.width)
+      entry.iframe.height = String(item.height)
+      entry.iframe.title = `${item.id} ${item.title}`
+      // Compare against what is mounted, not the previous page object (callers may mutate it in place).
+      if (item.src && item.src !== entry.baseSrc) {
+        entry.iframe.src = item.src
+        entry.baseSrc = item.src
+      }
+    }
+  }
+
+  /** A mounted card can take the item in place only if its content is of the same kind. */
+  function canReuse(entry: MockupDomEntry, item: MockupItem): boolean {
+    if (item.render || entry.renderFn) return entry.renderFn === item.render
+    return Boolean(entry.iframe) === Boolean(item.src)
+  }
+
+  /**
+   * Bring the world DOM in line with `page`, reusing mounted cards by mockup ID: existing iframes
+   * keep their document (no reload unless src changed), only added/replaced cards are created and
+   * only removed ones are torn down. Never touches the viewport.
+   */
+  function reconcilePage(page: CanvasPage): PageLayout {
     activePage = page
     const layout = computePageLayout(page)
     activeLayout = layout
     syncActivePageButtons()
 
-    const fragment = document.createDocumentFragment()
+    for (const child of Array.from(world.children)) {
+      if (child.classList.contains('mc-group-header')) child.remove()
+    }
+    const headings = layout.groups.map((posGroup) => {
+      const heading = document.createElement('h2')
+      heading.className = 'mc-group-header'
+      heading.textContent = posGroup.group.title
+      heading.style.left = `${posGroup.headerPos.x}px`
+      heading.style.top = `${posGroup.headerPos.y}px`
+      return heading
+    })
+    world.prepend(...headings)
 
-    for (const posGroup of layout.groups) {
-      const groupHeading = document.createElement('h2')
-      groupHeading.className = 'mc-group-header'
-      groupHeading.textContent = posGroup.group.title
-      groupHeading.style.left = `${posGroup.headerPos.x}px`
-      groupHeading.style.top = `${posGroup.headerPos.y}px`
-      fragment.appendChild(groupHeading)
-
-      for (const posItem of posGroup.items) {
-        const { item, rect } = posItem
-        const mode: MockupMode = mockupModes.get(item.id) ?? 'static'
-
-        const card = document.createElement('section')
-        card.className = 'mc-mockup'
-        card.dataset.mcMockupId = item.id
-        card.dataset.mcMode = mode
-        card.style.left = `${rect.x}px`
-        card.style.top = `${rect.y}px`
-        card.style.width = `${rect.width}px`
-
-        // Unified header
-        const header = document.createElement('header')
-        header.className = 'mc-mockup-header'
-
-        const meta = document.createElement('div')
-        meta.className = 'mc-mockup-meta'
-
-        const idLink = document.createElement('a')
-        idLink.className = 'mc-mockup-id'
-        idLink.textContent = item.id
-        idLink.href = buildDeepLink({ pageId: page.id, mockupId: item.id })
-        idLink.dataset.mcInteractive = 'true'
-        idLink.addEventListener('click', (e) => {
-          if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
-          e.preventDefault()
-          goTo({ pageId: page.id, mockupId: item.id, animate: true })
-        })
-
-        const titleSpan = document.createElement('span')
-        titleSpan.className = 'mc-mockup-title'
-        titleSpan.textContent = item.title
-
-        meta.append(idLink, titleSpan)
-
-        // Right-aligned static / active toggle (defaults to static)
-        const toggle = document.createElement('div')
-        toggle.className = 'mc-toggle'
-        toggle.setAttribute('role', 'group')
-        toggle.setAttribute('aria-label', `${item.id} interaction mode`)
-        toggle.dataset.mcInteractive = 'true'
-
-        const staticBtn = document.createElement('button')
-        staticBtn.type = 'button'
-        staticBtn.className = 'mc-toggle-btn'
-        staticBtn.dataset.mcValue = 'static'
-        staticBtn.textContent = 'Static'
-        staticBtn.setAttribute('aria-pressed', String(mode === 'static'))
-        staticBtn.addEventListener('click', () => setMockupMode(item.id, 'static'))
-
-        const activeBtn = document.createElement('button')
-        activeBtn.type = 'button'
-        activeBtn.className = 'mc-toggle-btn'
-        activeBtn.dataset.mcValue = 'active'
-        activeBtn.textContent = 'Active'
-        activeBtn.setAttribute('aria-pressed', String(mode === 'active'))
-        activeBtn.addEventListener('click', () => setMockupMode(item.id, 'active'))
-
-        toggle.append(staticBtn, activeBtn)
-        header.append(meta, toggle)
-
-        // Frame + static shield + note overlays
-        const frame = document.createElement('div')
-        frame.className = 'mc-frame'
-        frame.dataset.mcFrameMockupId = item.id
-        frame.style.width = `${item.width}px`
-        frame.style.height = `${item.height}px`
-
-        let iframe: HTMLIFrameElement | undefined
-        let contentHost: HTMLElement | undefined
-
-        if (item.render) {
-          contentHost = document.createElement('div')
-          contentHost.className = 'mc-frame-content'
-          if (mode === 'static') contentHost.setAttribute('inert', '')
-          const cleanup = item.render(contentHost)
-          if (typeof cleanup === 'function') {
-            activeCleanups.push(cleanup)
-          }
-          frame.appendChild(contentHost)
-        } else if (item.src) {
-          iframe = document.createElement('iframe')
-          iframe.className = 'mc-frame-content'
-          iframe.title = `${item.id} ${item.title}`
-          iframe.src = item.src
-          iframe.width = String(item.width)
-          iframe.height = String(item.height)
-          iframe.tabIndex = mode === 'active' ? 0 : -1
-          frame.appendChild(iframe)
-        }
-
-        const shield = document.createElement('div')
-        shield.className = 'mc-static-shield'
-        shield.setAttribute('aria-hidden', 'true')
-        frame.appendChild(shield)
-
-        const hoverOutline = document.createElement('div')
-        hoverOutline.className = 'mc-hover-outline'
-        hoverOutline.hidden = true
-        frame.appendChild(hoverOutline)
-
-        const pinsLayer = document.createElement('div')
-        pinsLayer.className = 'mc-note-pins'
-        frame.appendChild(pinsLayer)
-
-        card.append(header, frame)
-        fragment.appendChild(card)
-
-        mockupElements.set(item.id, {
-          el: card,
-          idLink,
-          frame,
-          hoverOutline,
-          pinsLayer,
-          staticBtn,
-          activeBtn,
-          iframe,
-          contentHost,
-          baseSrc: item.src,
-          renderFn: item.render,
-          configChanged: Boolean(item.changed),
-          title: item.title,
-        })
-      }
+    for (const [id, entry] of Array.from(mockupElements)) {
+      const pos = layout.byId.get(id)
+      if (!pos || !canReuse(entry, pos.item)) removeMockup(id, entry)
     }
 
+    // Existing cards stay where they are in the DOM: moving an iframe node would reload it.
+    const fragment = document.createDocumentFragment()
+    for (const pos of layout.byId.values()) {
+      let entry = mockupElements.get(pos.item.id)
+      if (!entry) {
+        entry = createMockupCard(page.id, pos.item)
+        mockupElements.set(pos.item.id, entry)
+        fragment.appendChild(entry.el)
+      }
+      updateMockupCard(page.id, entry, pos)
+    }
     world.appendChild(fragment)
+
+    if (focusedMockupId && !layout.byId.has(focusedMockupId)) focusedMockupId = null
+    if (activePopover) {
+      if (layout.byId.has(activePopover.mockupId)) positionPopover()
+      else closePopover()
+    }
     renderChangedStates()
     renderNotePins()
     return layout
+  }
+
+  function renderPage(page: CanvasPage): PageLayout {
+    teardownPage()
+    return reconcilePage(page)
   }
 
   function recenter(animate = true): void {
@@ -1668,53 +1772,12 @@ export function mountMockupCanvas(
     const item = initialResolved.mockupId ? layout.byId.get(initialResolved.mockupId) : undefined
     if (item) {
       const preservedScale = readStoredScale(storageKey) ?? 1
-      applyViewport(computePanToTarget(item.rect, preservedScale, width, height))
+      applyViewport(computePanToTarget(item.rect, preservedScale, width, height), true)
       syncUrl(initialResolved.page.id, initialResolved.mockupId)
     } else {
-      applyViewport(computeFitViewport(layout.bounds, width, height))
+      applyViewport(computeFitViewport(layout.bounds, width, height), true)
       syncUrl(initialResolved.page.id, null)
     }
-  }
-
-  /** Everything that decides where mockups sit and what DOM they need (not src/changed). */
-  function pageStructureKey(page: CanvasPage): string {
-    return JSON.stringify(
-      page.groups.map((g) => [
-        g.id ?? null,
-        g.title,
-        g.columns ?? null,
-        g.items.map((i) => [i.id, i.title, i.width, i.height, i.render ? 'render' : i.src ? 'src' : 'none']),
-      ]),
-    )
-  }
-
-  /** Patch the mounted page in place: only changed iframes reload; viewport and DOM stay put. */
-  function patchActivePage(next: CanvasPage): void {
-    activePage = next
-    activeLayout = computePageLayout(next)
-    for (const group of next.groups) {
-      for (const item of group.items) {
-        const entry = mockupElements.get(item.id)
-        if (!entry) continue
-        entry.configChanged = Boolean(item.changed)
-        // Compare against what is mounted, not the previous page object (callers may mutate it in place).
-        if (entry.iframe && item.src && item.src !== entry.baseSrc) {
-          entry.iframe.src = item.src
-          entry.baseSrc = item.src
-        }
-      }
-    }
-    syncActivePageButtons()
-  }
-
-  /** True when any mounted `render` mockup was given a different render function. */
-  function renderFnsChanged(page: CanvasPage): boolean {
-    return page.groups.some((group) =>
-      group.items.some((item) => {
-        const entry = mockupElements.get(item.id)
-        return Boolean(entry && entry.renderFn !== item.render)
-      }),
-    )
   }
 
   function setPages(nextPages: CanvasPage[]): void {
@@ -1725,16 +1788,8 @@ export function mountMockupCanvas(
 
     const nextActive = prevPage ? pages.find((p) => p.id === prevPage.id) : undefined
     if (prevPage && nextActive) {
-      if (pageStructureKey(prevPage) === pageStructureKey(nextActive) && !renderFnsChanged(nextActive)) {
-        patchActivePage(nextActive)
-      } else {
-        // Layout or render function changed: re-render, but renderPage never touches the viewport, so it stays put.
-        const pop = activePopover
-        const draftText = popoverTextarea.value
-        renderPage(nextActive)
-        if (focusedMockupId && !activeLayout?.byId.has(focusedMockupId)) focusedMockupId = null
-        if (pop && activeLayout?.byId.has(pop.mockupId)) openPopover(pop, draftText)
-      }
+      // Same page still present: patch it in place; viewport, modes and open popover stay put.
+      reconcilePage(nextActive)
     } else if (prevPage) {
       // Active page was removed: fall back to another page, or tear down when none are left.
       teardownPage()
@@ -1797,6 +1852,7 @@ export function mountMockupCanvas(
     destroy() {
       destroyed = true
       cancelAnimation()
+      cancelViewportFlush()
       teardownPage()
       if (pollInterval !== null) {
         window.clearInterval(pollInterval)

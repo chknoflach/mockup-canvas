@@ -5,7 +5,7 @@ Zero-dependency, framework-agnostic multi-page infinite canvas for code-backed d
 ## Install
 
 ```bash
-pnpm add -D github:chknoflach/mockup-canvas#v0.1.2
+pnpm add -D github:chknoflach/mockup-canvas#v0.1.3
 ```
 
 Prebuilt `dist/` assets are committed to the repo, so no install/build scripts are required under pnpm's `allowBuilds` policy.
@@ -58,8 +58,9 @@ Writes are read-modify-write against the latest server state, so notes an agent 
 ```ts
 const canvas = mountMockupCanvas(root, { pages: [] })
 
-// Replace pages at any time; the active page and viewport stay put. When only an item's `src`
-// (e.g. a `?v=<hash>` token) or `changed` flag differs, just that iframe reloads.
+// Replace pages at any time; the active page, viewport, and unchanged cards stay put.
+// Additions, removals, moves, resizes, and retitles reconcile in place; only iframes whose
+// `src` changed (e.g. a `?v=<hash>` token) reload.
 canvas.setPages(nextPages)
 
 // Reload iframes on the active page (all, or by mockup ID) with a cache-busting `_mc_r` param.
