@@ -204,12 +204,35 @@ function normalizeState(raw: unknown): CanvasPersistedState {
 }
 
 export interface StateStore {
+  /**
+   * Read the latest state (server first, falling back to the local cache on transient failure).
+   * Queued offline edits are flushed onto the fresh server state first, so a poll never wipes them.
+   */
   load(): Promise<CanvasPersistedState>
-  save(state: CanvasPersistedState): Promise<void>
+  /** Persist a full state snapshot; resolves with the state the server stored (or the input). */
+  save(state: CanvasPersistedState): Promise<CanvasPersistedState>
+  /**
+   * Serialized read-modify-write: applies `updater` locally at once, then replays it onto the latest
+   * server state so concurrent writers (other tabs, agents editing the state file) are never
+   * overwritten. While the server is unreachable the edit stays queued and is flushed by a later
+   * `mutate()` or `load()`; stale local state is never PUT.
+   */
+  mutate(updater: (current: CanvasPersistedState) => CanvasPersistedState): Promise<CanvasPersistedState>
+}
+
+function isStateShape(raw: unknown): boolean {
+  if (!raw || typeof raw !== 'object') return false
+  const rec = raw as Record<string, unknown>
+  return Array.isArray(rec.notes) || Array.isArray(rec.changedMockups)
 }
 
 export function createStateStore(endpoint: string | false, storageKey = LOCAL_STATE_KEY): StateStore {
+  // Disabled only when the server says the endpoint does not exist; transient failures
+  // (network errors, 5xx, a restarting dev server) keep remote sync on so it reconnects.
   let useRemote = Boolean(endpoint)
+  let queue: Promise<unknown> = Promise.resolve()
+  // Edits not yet stored on the server, replayed onto fresh server state on the next flush.
+  let pendingUpdaters: Array<(state: CanvasPersistedState) => CanvasPersistedState> = []
 
   const readLocal = (): CanvasPersistedState => {
     try {
@@ -228,42 +251,111 @@ export function createStateStore(endpoint: string | false, storageKey = LOCAL_ST
     }
   }
 
-  return {
-    async load(): Promise<CanvasPersistedState> {
-      if (useRemote && endpoint && typeof fetch === 'function') {
-        try {
-          const res = await fetch(endpoint, { headers: { Accept: 'application/json' } })
-          if (res.ok) {
-            const parsed = normalizeState(await res.json())
-            writeLocal(parsed)
-            return parsed
-          }
-          if (res.status === 404 || res.status === 405) {
-            useRemote = false
-          }
-        } catch {
-          useRemote = false
-        }
+  const remoteEnabled = (): boolean => useRemote && Boolean(endpoint) && typeof fetch === 'function'
+
+  const noteStatus = (status: number): void => {
+    if (status === 404 || status === 405) {
+      useRemote = false
+    }
+  }
+
+  /** Latest server state, or null when remote is off or the request failed. */
+  const fetchRemote = async (): Promise<CanvasPersistedState | null> => {
+    if (!remoteEnabled()) return null
+    try {
+      const res = await fetch(endpoint as string, {
+        headers: { Accept: 'application/json' },
+        cache: 'no-store',
+      })
+      if (res.ok) {
+        const parsed = normalizeState(await res.json())
+        writeLocal(parsed)
+        return parsed
       }
+      noteStatus(res.status)
+    } catch {
+      // Transient: keep remote sync enabled.
+    }
+    return null
+  }
+
+  /** PUT `state`; `ok` is false on a transient failure (5xx, network error) so callers can retry. */
+  const putRemote = async (state: CanvasPersistedState): Promise<{ ok: boolean; state: CanvasPersistedState }> => {
+    try {
+      const res = await fetch(endpoint as string, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(state, null, 2),
+      })
+      if (res.ok) {
+        let body: unknown = null
+        try {
+          body = await res.json()
+        } catch {
+          // No JSON body: the request state is what was stored.
+        }
+        const stored = isStateShape(body) ? normalizeState(body) : state
+        writeLocal(stored)
+        return { ok: true, state: stored }
+      }
+      noteStatus(res.status)
+    } catch {
+      // Transient: keep remote sync enabled.
+    }
+    return { ok: false, state }
+  }
+
+  const writeState = async (state: CanvasPersistedState): Promise<CanvasPersistedState> => {
+    writeLocal(state)
+    if (!remoteEnabled()) return state
+    return (await putRemote(state)).state
+  }
+
+  /**
+   * Replay queued updaters onto the latest server state and PUT the result. Never PUTs when the
+   * GET failed (the local cache may be stale); updaters stay queued until a PUT succeeds or remote
+   * sync turns off. Resolves with the state the UI should show.
+   */
+  const flushPending = async (): Promise<CanvasPersistedState> => {
+    const latest = await fetchRemote()
+    if (!latest) {
+      if (!remoteEnabled()) pendingUpdaters = []
       return readLocal()
+    }
+    const batch = pendingUpdaters
+    const next = batch.reduce((state, updater) => updater(state), latest)
+    writeLocal(next)
+    const result = await putRemote(next)
+    if (result.ok || !remoteEnabled()) pendingUpdaters = pendingUpdaters.slice(batch.length)
+    return result.state
+  }
+
+  const enqueue = <T>(task: () => Promise<T>): Promise<T> => {
+    const result = queue.then(task, task)
+    queue = result.catch(() => undefined)
+    return result
+  }
+
+  return {
+    load(): Promise<CanvasPersistedState> {
+      return enqueue(async () => {
+        if (pendingUpdaters.length > 0 && remoteEnabled()) return flushPending()
+        return (await fetchRemote()) ?? readLocal()
+      })
     },
 
-    async save(state: CanvasPersistedState): Promise<void> {
-      writeLocal(state)
-      if (useRemote && endpoint && typeof fetch === 'function') {
-        try {
-          const res = await fetch(endpoint, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(state, null, 2),
-          })
-          if (res.status === 404 || res.status === 405) {
-            useRemote = false
-          }
-        } catch {
-          useRemote = false
-        }
-      }
+    save(state: CanvasPersistedState): Promise<CanvasPersistedState> {
+      return enqueue(() => writeState(state))
+    },
+
+    mutate(updater): Promise<CanvasPersistedState> {
+      return enqueue(async () => {
+        const optimistic = updater(readLocal())
+        writeLocal(optimistic)
+        if (!remoteEnabled()) return optimistic
+        pendingUpdaters.push(updater)
+        return flushPending()
+      })
     },
   }
 }

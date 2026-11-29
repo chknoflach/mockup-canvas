@@ -35,7 +35,8 @@ const ANIMATION_MS = 220;
 const DEFAULT_STATE_ENDPOINT = '/__mockup-canvas/state';
 const STATE_POLL_MS = 3000;
 export function mountMockupCanvas(container, config) {
-    const { pages } = config;
+    // Internal copy, updated in place by setPages() so every closure sees the current list.
+    const pages = [...config.pages];
     const storageKey = config.storageKey ?? 'mockup-canvas:scale';
     const stateEndpoint = config.stateEndpoint === undefined ? DEFAULT_STATE_ENDPOINT : config.stateEndpoint;
     const store = createStateStore(stateEndpoint);
@@ -122,46 +123,56 @@ export function mountMockupCanvas(container, config) {
         setDropdownOpen(dropdownMenu.hidden);
     });
     const pageButtons = new Map();
-    pages.forEach((page, pageIdx) => {
-        const createPageButton = (source) => {
-            const btn = document.createElement('button');
-            btn.type = 'button';
-            btn.className = 'mc-page-item';
-            btn.dataset.mcPageId = page.id;
-            btn.dataset.mcPageSource = source;
-            if (source === 'dropdown') {
-                btn.setAttribute('role', 'option');
-            }
-            const label = document.createElement('span');
-            label.className = 'mc-page-item-label';
-            label.textContent = page.title;
-            const dot = document.createElement('span');
-            dot.className = 'mc-page-changed-dot';
-            dot.setAttribute('aria-hidden', 'true');
-            dot.hidden = true;
-            btn.append(label, dot);
-            btn.addEventListener('pointerenter', () => {
-                if (!dropdownMenu.hidden) {
-                    highlightedPageIndex = pageIdx;
-                    syncPageHighlight(true);
+    function renderPageButtons() {
+        pageButtons.clear();
+        sidebarList.replaceChildren();
+        dropdownMenu.replaceChildren();
+        sidebar.hidden = pages.length === 0;
+        dropdown.hidden = pages.length === 0;
+        pages.forEach((page, pageIdx) => {
+            const createPageButton = (source) => {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'mc-page-item';
+                btn.dataset.mcPageId = page.id;
+                btn.dataset.mcPageSource = source;
+                if (source === 'dropdown') {
+                    btn.setAttribute('role', 'option');
                 }
-            });
-            btn.addEventListener('click', () => {
-                setDropdownOpen(false);
-                goTo({ pageId: page.id, animate: false });
-            });
-            return { btn, dot };
-        };
-        const sideItem = createPageButton('sidebar');
-        const dropItem = createPageButton('dropdown');
-        sidebarList.appendChild(sideItem.btn);
-        dropdownMenu.appendChild(dropItem.btn);
-        pageButtons.set(page.id, [sideItem, dropItem]);
-    });
-    if (pages.length > 0) {
-        shell.appendChild(sidebar);
-        root.appendChild(dropdown);
+                const label = document.createElement('span');
+                label.className = 'mc-page-item-label';
+                label.textContent = page.title;
+                const dot = document.createElement('span');
+                dot.className = 'mc-page-changed-dot';
+                dot.setAttribute('aria-hidden', 'true');
+                dot.hidden = true;
+                btn.append(label, dot);
+                btn.addEventListener('pointerenter', () => {
+                    if (!dropdownMenu.hidden) {
+                        highlightedPageIndex = pageIdx;
+                        syncPageHighlight(true);
+                    }
+                });
+                btn.addEventListener('click', () => {
+                    setDropdownOpen(false);
+                    goTo({ pageId: page.id, animate: false });
+                });
+                return { btn, dot };
+            };
+            const sideItem = createPageButton('sidebar');
+            const dropItem = createPageButton('dropdown');
+            sidebarList.appendChild(sideItem.btn);
+            dropdownMenu.appendChild(dropItem.btn);
+            pageButtons.set(page.id, [sideItem, dropItem]);
+        });
+        if (!dropdownMenu.hidden) {
+            highlightedPageIndex = Math.min(highlightedPageIndex, Math.max(0, pages.length - 1));
+            syncPageHighlight(true);
+        }
     }
+    renderPageButtons();
+    shell.appendChild(sidebar);
+    root.appendChild(dropdown);
     // Top-right meta controls: changed-screens 3-segment stepper + Note/Recenter pair
     const controls = document.createElement('div');
     controls.className = 'mc-controls';
@@ -273,6 +284,10 @@ export function mountMockupCanvas(container, config) {
     let activePopover = null;
     let hoveredMockupId = null;
     let dragState = null;
+    let pendingMutations = 0;
+    let stateGeneration = 0;
+    let reloadCounter = 0;
+    let destroyed = false;
     function getSize() {
         const rect = root.getBoundingClientRect();
         return {
@@ -280,11 +295,32 @@ export function mountMockupCanvas(container, config) {
             height: rect.height || window.innerHeight || 800,
         };
     }
-    function persistState() {
-        void store.save({
-            notes: [...notes],
-            changedMockups: Array.from(dynamicChangedMockups),
-        });
+    /** Adopt a persisted state snapshot and re-render pins + changed markers if it differs. */
+    function applyPersistedState(state) {
+        const prevKey = JSON.stringify({ notes, changed: Array.from(dynamicChangedMockups) });
+        const nextKey = JSON.stringify({ notes: state.notes, changed: state.changedMockups });
+        if (prevKey === nextKey)
+            return;
+        notes = state.notes;
+        dynamicChangedMockups = new Set(state.changedMockups);
+        renderChangedStates();
+        renderNotePins();
+    }
+    /**
+     * Apply `updater` optimistically to the local state, then run it against the latest persisted
+     * state (store.mutate) so concurrent agent/tab edits survive; reconcile once all writes settle.
+     */
+    function commitState(updater) {
+        applyPersistedState(updater({ notes: [...notes], changedMockups: Array.from(dynamicChangedMockups) }));
+        pendingMutations += 1;
+        stateGeneration += 1;
+        const settle = (saved) => {
+            pendingMutations -= 1;
+            if (saved && pendingMutations === 0 && !destroyed) {
+                applyPersistedState(saved);
+            }
+        };
+        store.mutate(updater).then(settle, () => settle(null));
     }
     function positionPopover() {
         if (!activePopover || !activeLayout)
@@ -398,6 +434,7 @@ export function mountMockupCanvas(container, config) {
         if (!activePopover)
             return;
         const text = popoverTextarea.value.trim();
+        const editedId = activePopover.noteId;
         if (activePopover.isNew) {
             const created = {
                 id: `note-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -412,12 +449,22 @@ export function mountMockupCanvas(container, config) {
                 status: 'open',
                 createdAt: new Date().toISOString(),
             };
-            notes = [...notes, created];
+            commitState((state) => {
+                if (state.notes.some((n) => n.id === created.id))
+                    return state;
+                const openOnPage = state.notes.filter((n) => n.pageId === created.pageId && n.status === 'open');
+                const letter = openOnPage.some((n) => n.letter === created.letter)
+                    ? nextNoteLetter(openOnPage)
+                    : created.letter;
+                return { ...state, notes: [...state.notes, { ...created, letter }] };
+            });
         }
-        else if (activePopover.noteId) {
-            notes = notes.map((n) => (n.id === activePopover.noteId ? { ...n, text } : n));
+        else if (editedId) {
+            commitState((state) => ({
+                ...state,
+                notes: state.notes.map((n) => (n.id === editedId ? { ...n, text } : n)),
+            }));
         }
-        persistState();
         closePopover();
     }
     function deleteActiveNote() {
@@ -425,8 +472,8 @@ export function mountMockupCanvas(container, config) {
             closePopover();
             return;
         }
-        notes = notes.filter((n) => n.id !== activePopover.noteId);
-        persistState();
+        const deletedId = activePopover.noteId;
+        commitState((state) => ({ ...state, notes: state.notes.filter((n) => n.id !== deletedId) }));
         closePopover();
     }
     popoverSubmitBtn.addEventListener('click', submitPopover);
@@ -451,8 +498,12 @@ export function mountMockupCanvas(container, config) {
             clearHoverOutline();
         }
     }
+    /** Changed markers accept bare mockup IDs ("A.1") and page-scoped keys ("checkout:A.1"). */
+    function isDynamicallyChanged(pageId, mockupId) {
+        return dynamicChangedMockups.has(mockupId) || dynamicChangedMockups.has(`${pageId}:${mockupId}`);
+    }
     function pageHasChanges(page) {
-        return page.groups.some((group) => group.items.some((item) => Boolean(item.changed) || dynamicChangedMockups.has(item.id)));
+        return page.groups.some((group) => group.items.some((item) => Boolean(item.changed) || isDynamicallyChanged(page.id, item.id)));
     }
     function getChangedScreens() {
         if (!activePage)
@@ -460,7 +511,7 @@ export function mountMockupCanvas(container, config) {
         const out = [];
         for (const group of activePage.groups) {
             for (const item of group.items) {
-                if (item.changed || dynamicChangedMockups.has(item.id)) {
+                if (item.changed || isDynamicallyChanged(activePage.id, item.id)) {
                     out.push({
                         pageId: activePage.id,
                         pageTitle: activePage.title,
@@ -693,7 +744,7 @@ export function mountMockupCanvas(container, config) {
     });
     function renderChangedStates() {
         for (const [id, entry] of mockupElements) {
-            const changed = entry.configChanged || dynamicChangedMockups.has(id);
+            const changed = entry.configChanged || (activePage !== null && isDynamicallyChanged(activePage.id, id));
             if (changed) {
                 entry.idLink.dataset.mcChanged = 'true';
                 entry.idLink.title = 'Changed in last turn';
@@ -788,15 +839,11 @@ export function mountMockupCanvas(container, config) {
         mockupElements.clear();
         world.replaceChildren();
     }
-    function renderPage(page) {
-        teardownPage();
-        activePage = page;
-        const layout = computePageLayout(page);
-        activeLayout = layout;
-        dropdownLabel.textContent = page.title;
+    function syncActivePageButtons() {
+        dropdownLabel.textContent = activePage?.title ?? '';
         for (const [id, entries] of pageButtons) {
             for (const { btn } of entries) {
-                if (id === page.id) {
+                if (id === activePage?.id) {
                     btn.setAttribute('aria-current', 'page');
                     if (btn.getAttribute('role') === 'option') {
                         btn.setAttribute('aria-selected', 'true');
@@ -810,6 +857,13 @@ export function mountMockupCanvas(container, config) {
                 }
             }
         }
+    }
+    function renderPage(page) {
+        teardownPage();
+        activePage = page;
+        const layout = computePageLayout(page);
+        activeLayout = layout;
+        syncActivePageButtons();
         const fragment = document.createDocumentFragment();
         for (const posGroup of layout.groups) {
             const groupHeading = document.createElement('h2');
@@ -922,6 +976,8 @@ export function mountMockupCanvas(container, config) {
                     activeBtn,
                     iframe,
                     contentHost,
+                    baseSrc: item.src,
+                    renderFn: item.render,
                     configChanged: Boolean(item.changed),
                     title: item.title,
                 });
@@ -1350,17 +1406,14 @@ export function mountMockupCanvas(container, config) {
     };
     // Sync persisted notes + changedMockups from disk/localStorage so agent updates appear live
     async function syncPersistedState() {
-        if (activePopover)
+        if (activePopover || pendingMutations > 0)
             return;
+        const generation = stateGeneration;
         const loaded = await store.load();
-        const prevKey = JSON.stringify({ notes, changed: Array.from(dynamicChangedMockups) });
-        const nextKey = JSON.stringify({ notes: loaded.notes, changed: loaded.changedMockups });
-        if (prevKey === nextKey)
+        // A local write started meanwhile: this snapshot may predate it, so wait for the next poll.
+        if (destroyed || activePopover || pendingMutations > 0 || generation !== stateGeneration)
             return;
-        notes = loaded.notes;
-        dynamicChangedMockups = new Set(loaded.changedMockups);
-        renderChangedStates();
-        renderNotePins();
+        applyPersistedState(loaded);
     }
     const onWindowFocus = () => {
         void syncPersistedState();
@@ -1386,29 +1439,123 @@ export function mountMockupCanvas(container, config) {
     window.addEventListener('hashchange', onUrlChange);
     window.addEventListener('focus', onWindowFocus);
     document.addEventListener('pointerdown', onDocumentPointerDown);
-    // Initial mount from URL (or default page fit)
-    const initialTarget = parseDeepLink(window.location.search, window.location.hash);
-    const initialResolved = resolveTarget(pages, initialTarget, config.initialPageId);
-    if (initialResolved.page) {
+    /** First render of a page (on mount, or once pages arrive): honor the URL deep link, else fit. */
+    function mountInitialPage() {
+        const initialTarget = parseDeepLink(window.location.search, window.location.hash);
+        const initialResolved = resolveTarget(pages, initialTarget, config.initialPageId);
+        if (!initialResolved.page)
+            return;
         const layout = renderPage(initialResolved.page);
         const { width, height } = getSize();
-        if (initialResolved.mockupId) {
-            const item = layout.byId.get(initialResolved.mockupId);
-            if (item) {
-                const preservedScale = readStoredScale(storageKey) ?? 1;
-                applyViewport(computePanToTarget(item.rect, preservedScale, width, height));
-                syncUrl(initialResolved.page.id, initialResolved.mockupId);
-            }
-            else {
-                applyViewport(computeFitViewport(layout.bounds, width, height));
-                syncUrl(initialResolved.page.id, null);
-            }
+        const item = initialResolved.mockupId ? layout.byId.get(initialResolved.mockupId) : undefined;
+        if (item) {
+            const preservedScale = readStoredScale(storageKey) ?? 1;
+            applyViewport(computePanToTarget(item.rect, preservedScale, width, height));
+            syncUrl(initialResolved.page.id, initialResolved.mockupId);
         }
         else {
             applyViewport(computeFitViewport(layout.bounds, width, height));
             syncUrl(initialResolved.page.id, null);
         }
     }
+    /** Everything that decides where mockups sit and what DOM they need (not src/changed). */
+    function pageStructureKey(page) {
+        return JSON.stringify(page.groups.map((g) => [
+            g.id ?? null,
+            g.title,
+            g.columns ?? null,
+            g.items.map((i) => [i.id, i.title, i.width, i.height, i.render ? 'render' : i.src ? 'src' : 'none']),
+        ]));
+    }
+    /** Patch the mounted page in place: only changed iframes reload; viewport and DOM stay put. */
+    function patchActivePage(next) {
+        activePage = next;
+        activeLayout = computePageLayout(next);
+        for (const group of next.groups) {
+            for (const item of group.items) {
+                const entry = mockupElements.get(item.id);
+                if (!entry)
+                    continue;
+                entry.configChanged = Boolean(item.changed);
+                // Compare against what is mounted, not the previous page object (callers may mutate it in place).
+                if (entry.iframe && item.src && item.src !== entry.baseSrc) {
+                    entry.iframe.src = item.src;
+                    entry.baseSrc = item.src;
+                }
+            }
+        }
+        syncActivePageButtons();
+    }
+    /** True when any mounted `render` mockup was given a different render function. */
+    function renderFnsChanged(page) {
+        return page.groups.some((group) => group.items.some((item) => {
+            const entry = mockupElements.get(item.id);
+            return Boolean(entry && entry.renderFn !== item.render);
+        }));
+    }
+    function setPages(nextPages) {
+        const prevPage = activePage;
+        pages.splice(0, pages.length, ...nextPages);
+        if (pages.length === 0)
+            setDropdownOpen(false);
+        renderPageButtons();
+        const nextActive = prevPage ? pages.find((p) => p.id === prevPage.id) : undefined;
+        if (prevPage && nextActive) {
+            if (pageStructureKey(prevPage) === pageStructureKey(nextActive) && !renderFnsChanged(nextActive)) {
+                patchActivePage(nextActive);
+            }
+            else {
+                // Layout or render function changed: re-render, but renderPage never touches the viewport, so it stays put.
+                const pop = activePopover;
+                const draftText = popoverTextarea.value;
+                renderPage(nextActive);
+                if (focusedMockupId && !activeLayout?.byId.has(focusedMockupId))
+                    focusedMockupId = null;
+                if (pop && activeLayout?.byId.has(pop.mockupId))
+                    openPopover(pop, draftText);
+            }
+        }
+        else if (prevPage) {
+            // Active page was removed: fall back to another page, or tear down when none are left.
+            teardownPage();
+            activePage = null;
+            activeLayout = null;
+            focusedMockupId = null;
+            focusedChangedId = null;
+            setChangedMenuOpen(false);
+            syncActivePageButtons();
+            if (pages.length > 0) {
+                goTo({ pageId: config.initialPageId, animate: false });
+            }
+        }
+        else {
+            mountInitialPage();
+        }
+        renderChangedStates();
+    }
+    /** Cache-busting reload URL: sets `_mc_r=<counter>`, keeping the existing query and hash. */
+    function withReloadToken(src, token) {
+        try {
+            const url = new URL(src, document.baseURI || window.location.href);
+            url.searchParams.set('_mc_r', String(token));
+            return url.toString();
+        }
+        catch {
+            return src;
+        }
+    }
+    function reloadMockups(mockupIds) {
+        if (mockupIds && mockupIds.length === 0)
+            return;
+        const only = mockupIds ? new Set(mockupIds) : null;
+        reloadCounter += 1;
+        for (const [id, entry] of mockupElements) {
+            if (!entry.iframe || (only && !only.has(id)))
+                continue;
+            entry.iframe.src = withReloadToken(entry.iframe.getAttribute('src') ?? '', reloadCounter);
+        }
+    }
+    mountInitialPage();
     void syncPersistedState();
     return {
         goTo,
@@ -1419,14 +1566,16 @@ export function mountMockupCanvas(container, config) {
         setChangesMode,
         isChangesMode: () => changesMode,
         setChangedMockups(mockupIds) {
-            dynamicChangedMockups = new Set(mockupIds);
-            renderChangedStates();
-            persistState();
+            const changedMockups = [...mockupIds];
+            commitState((state) => ({ ...state, changedMockups }));
         },
+        setPages,
+        reloadMockups,
         getNotes: () => [...notes],
         getViewport: () => ({ ...viewport }),
         getActivePageId: () => activePage?.id ?? null,
         destroy() {
+            destroyed = true;
             cancelAnimation();
             teardownPage();
             if (pollInterval !== null) {

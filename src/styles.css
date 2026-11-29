@@ -274,6 +274,12 @@
   }
 }
 
+/* Page navigation stays mounted; hidden while the canvas has no pages */
+.mc-sidebar[hidden],
+.mc-dropdown[hidden] {
+  display: none;
+}
+
 /* World layer transformed via translate3d + scale */
 .mc-world {
   position: absolute;

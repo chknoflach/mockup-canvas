@@ -23,8 +23,20 @@ export declare function inspectMockupElement(options: {
     scale: number;
 }): InspectedTarget | null;
 export interface StateStore {
+    /**
+     * Read the latest state (server first, falling back to the local cache on transient failure).
+     * Queued offline edits are flushed onto the fresh server state first, so a poll never wipes them.
+     */
     load(): Promise<CanvasPersistedState>;
-    save(state: CanvasPersistedState): Promise<void>;
+    /** Persist a full state snapshot; resolves with the state the server stored (or the input). */
+    save(state: CanvasPersistedState): Promise<CanvasPersistedState>;
+    /**
+     * Serialized read-modify-write: applies `updater` locally at once, then replays it onto the latest
+     * server state so concurrent writers (other tabs, agents editing the state file) are never
+     * overwritten. While the server is unreachable the edit stays queued and is flushed by a later
+     * `mutate()` or `load()`; stale local state is never PUT.
+     */
+    mutate(updater: (current: CanvasPersistedState) => CanvasPersistedState): Promise<CanvasPersistedState>;
 }
 export declare function createStateStore(endpoint: string | false, storageKey?: string): StateStore;
 //# sourceMappingURL=notes.d.ts.map

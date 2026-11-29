@@ -3,7 +3,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mountMockupCanvas } from '../src/canvas'
 import stylesCss from '../src/styles.css?raw'
-import type { CanvasPage } from '../src/types'
+import type { CanvasNote, CanvasPage, CanvasPersistedState } from '../src/types'
 
 const PAGES: CanvasPage[] = [
   {
@@ -454,6 +454,250 @@ describe('mountMockupCanvas', () => {
     } finally {
       vi.useRealTimers()
     }
+
+    handle.destroy()
+  })
+
+  it('saves new notes against the latest server state so agent edits made meanwhile survive', async () => {
+    const agentNote: CanvasNote = {
+      id: 'agent-a',
+      letter: 'A',
+      pageId: 'checkout',
+      mockupId: 'A.2',
+      mockupTitle: 'Mobile',
+      x: 10,
+      y: 10,
+      text: 'Fix the header',
+      element: { tag: 'h1', selector: 'h1', rect: { x: 0, y: 0, width: 100, height: 20 } },
+      status: 'open',
+      createdAt: '2026-11-29T09:00:00.000Z',
+    }
+    let serverState: CanvasPersistedState = { notes: [agentNote], changedMockups: [] }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        if (init?.method === 'PUT') serverState = JSON.parse(String(init.body))
+        return new Response(JSON.stringify(serverState), { status: 200 })
+      }),
+    )
+    try {
+      const container = document.getElementById('root')!
+      const handle = mountMockupCanvas(container, { pages: PAGES })
+      await vi.waitFor(() => expect(handle.getNotes()).toHaveLength(1))
+
+      // Agent resolves note A and marks A.1 changed on disk before the next poll reaches the tab.
+      serverState = {
+        notes: [{ ...agentNote, status: 'resolved', resolvedAt: '2026-11-29T09:05:00.000Z' }],
+        changedMockups: ['A.1'],
+      }
+
+      // User drops a note: the tab still believes "A" is taken, so it drafts "B".
+      handle.setNoteMode(true)
+      const shield = container.querySelector<HTMLElement>('[data-mc-mockup-id="A.1"] .mc-static-shield')!
+      shield.dispatchEvent(new MouseEvent('pointerdown', { button: 0, clientX: 50, clientY: 60, bubbles: true }))
+      container.querySelector<HTMLTextAreaElement>('.mc-note-input')!.value = 'New one'
+      container.querySelector<HTMLButtonElement>('.mc-note-submit')!.click()
+      expect(handle.getNotes().map((n) => n.text)).toEqual(['Fix the header', 'New one'])
+
+      await vi.waitFor(() => expect(serverState.notes).toHaveLength(2))
+      expect(serverState.changedMockups).toEqual(['A.1'])
+      expect(serverState.notes.map((n) => `${n.text}:${n.status}`)).toEqual([
+        'Fix the header:resolved',
+        'New one:open',
+      ])
+      await vi.waitFor(() =>
+        expect(
+          container.querySelector<HTMLElement>('[data-mc-mockup-id="A.1"] .mc-mockup-id')!.dataset.mcChanged,
+        ).toBe('true'),
+      )
+      expect(handle.getNotes().find((n) => n.id === 'agent-a')?.status).toBe('resolved')
+      handle.destroy()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('scopes "pageId:mockupId" changed keys to one page while bare IDs match every page', () => {
+    const twin = (id: string, title: string): CanvasPage => ({
+      id,
+      title,
+      groups: [{ title: 'Screens', items: [{ id: 'A.1', title: 'Start', width: 400, height: 300, src: `?p=${id}` }] }],
+    })
+    const container = document.getElementById('root')!
+    const handle = mountMockupCanvas(container, {
+      pages: [twin('pageA', 'Track A'), twin('pageB', 'Track B')],
+      stateEndpoint: false,
+    })
+    const pill = () => container.querySelector<HTMLElement>('[data-mc-mockup-id="A.1"] .mc-mockup-id')!
+    const dot = (pageId: string) =>
+      container.querySelector<HTMLElement>(
+        `[data-mc-page-source="sidebar"][data-mc-page-id="${pageId}"] .mc-page-changed-dot`,
+      )!
+
+    handle.setChangedMockups(['pageA:A.1'])
+    expect(pill().dataset.mcChanged).toBe('true')
+    expect(dot('pageA').hidden).toBe(false)
+    expect(dot('pageB').hidden).toBe(true)
+
+    handle.goTo({ pageId: 'pageB', animate: false })
+    expect(pill().dataset.mcChanged).toBeUndefined()
+    expect(container.querySelector<HTMLElement>('.mc-changed-group')!.hidden).toBe(true)
+
+    handle.setChangedMockups(['A.1'])
+    expect(pill().dataset.mcChanged).toBe('true')
+    expect(dot('pageA').hidden).toBe(false)
+    expect(dot('pageB').hidden).toBe(false)
+
+    handle.destroy()
+  })
+
+  it('setPages() patches iframe src and changed markers in place without resetting the viewport', () => {
+    const container = document.getElementById('root')!
+    const handle = mountMockupCanvas(container, { pages: PAGES, stateEndpoint: false })
+    const rootEl = container.querySelector('.mc-root')!
+    rootEl.dispatchEvent(new WheelEvent('wheel', { deltaX: 120, deltaY: 80, cancelable: true }))
+    const vp = handle.getViewport()
+    handle.setMockupMode('A.2', 'active')
+
+    const iframeOf = (id: string) =>
+      container.querySelector<HTMLIFrameElement>(`[data-mc-mockup-id="${id}"] iframe`)!
+    const [a1, a2, b1] = ['A.1', 'A.2', 'B.1'].map(iframeOf)
+    const a1Card = container.querySelector('[data-mc-mockup-id="A.1"]')
+
+    const next = structuredClone(PAGES)
+    next[0]!.groups[0]!.items[0]!.src = '?state=order-default&v=2'
+    next[0]!.groups[1]!.items[0]!.changed = true
+    next.push({ id: 'refunds', title: 'Refunds', groups: [] })
+    handle.setPages(next)
+
+    expect(iframeOf('A.1')).toBe(a1)
+    expect(iframeOf('A.2')).toBe(a2)
+    expect(iframeOf('B.1')).toBe(b1)
+    expect(container.querySelector('[data-mc-mockup-id="A.1"]')).toBe(a1Card)
+    expect(a1!.getAttribute('src')).toBe('?state=order-default&v=2')
+    expect(a2!.getAttribute('src')).toBe('?state=order-mobile')
+    expect(handle.getViewport()).toEqual(vp)
+    expect(
+      container.querySelector<HTMLElement>('[data-mc-mockup-id="B.1"] .mc-mockup-id')!.dataset.mcChanged,
+    ).toBe('true')
+    expect(container.querySelectorAll('[data-mc-page-source="sidebar"]').length).toBe(3)
+    expect(container.querySelectorAll('[data-mc-page-source="dropdown"]').length).toBe(3)
+    expect(
+      container.querySelector('[data-mc-page-source="sidebar"][data-mc-page-id="checkout"]')!.getAttribute('aria-current'),
+    ).toBe('page')
+
+    // Structural change (A.2 resized): page re-renders, viewport and static/active modes persist.
+    const resized = structuredClone(next)
+    resized[0]!.groups[0]!.items[1]!.height = 700
+    handle.setPages(resized)
+    expect(iframeOf('A.1')).not.toBe(a1)
+    expect(container.querySelector('[data-mc-mockup-id="A.2"] .mc-frame')!.getAttribute('style')).toContain(
+      'height: 700px',
+    )
+    expect(container.querySelector<HTMLElement>('[data-mc-mockup-id="A.2"]')!.dataset.mcMode).toBe('active')
+    expect(handle.getViewport()).toEqual(vp)
+    expect(handle.getActivePageId()).toBe('checkout')
+
+    // Removing the active page falls back to a remaining page.
+    handle.setPages(resized.slice(1))
+    expect(handle.getActivePageId()).toBe('passkeys')
+    expect(container.querySelector('.mc-mockup-id')?.textContent).toBe('C.1')
+
+    handle.destroy()
+  })
+
+  it('setPages() reloads iframes from pages mutated in place and re-renders on new render functions', () => {
+    const pages = structuredClone(PAGES)
+    let renders = 0
+    const firstRender = (host: HTMLElement) => {
+      renders += 1
+      host.textContent = 'first'
+    }
+    pages[1]!.groups[0]!.items.push({ id: 'C.2', title: 'Rendered', width: 300, height: 200, render: firstRender })
+    const container = document.getElementById('root')!
+    const handle = mountMockupCanvas(container, { pages, stateEndpoint: false })
+    const iframeOf = (id: string) =>
+      container.querySelector<HTMLIFrameElement>(`[data-mc-mockup-id="${id}"] iframe`)!
+    const a1 = iframeOf('A.1')
+
+    // Caller mutates its own page object in place and hands the same array back.
+    pages[0]!.groups[0]!.items[0]!.src = '?state=order-default&v=3'
+    handle.setPages(pages)
+    expect(iframeOf('A.1')).toBe(a1)
+    expect(a1.getAttribute('src')).toBe('?state=order-default&v=3')
+
+    // Same src again: no reload (the attribute keeps any reload token).
+    handle.reloadMockups(['A.1'])
+    const reloaded = a1.getAttribute('src')
+    handle.setPages(pages)
+    expect(a1.getAttribute('src')).toBe(reloaded)
+
+    handle.goTo({ pageId: 'passkeys', animate: false })
+    const rendered = () => container.querySelector('[data-mc-mockup-id="C.2"] .mc-frame-content')!.textContent
+    expect(rendered()).toBe('first')
+    const vp = handle.getViewport()
+
+    handle.setPages(pages)
+    expect(renders).toBe(1)
+
+    pages[1]!.groups[0]!.items[1]!.render = (host) => {
+      host.textContent = 'second'
+    }
+    handle.setPages(pages)
+    expect(rendered()).toBe('second')
+    expect(handle.getViewport()).toEqual(vp)
+
+    handle.destroy()
+  })
+
+  it('setPages() starts from an empty canvas and tears down cleanly back to empty', () => {
+    const container = document.getElementById('root')!
+    const handle = mountMockupCanvas(container, { pages: [], stateEndpoint: false })
+    const sidebar = container.querySelector<HTMLElement>('.mc-sidebar')!
+    const dropdown = container.querySelector<HTMLElement>('.mc-dropdown')!
+    expect(sidebar.hidden).toBe(true)
+    expect(dropdown.hidden).toBe(true)
+    expect(handle.getActivePageId()).toBeNull()
+
+    handle.setPages(PAGES)
+    expect(sidebar.hidden).toBe(false)
+    expect(dropdown.hidden).toBe(false)
+    expect(handle.getActivePageId()).toBe('checkout')
+    expect(container.querySelectorAll('.mc-mockup').length).toBe(3)
+    expect(container.querySelector('.mc-dropdown-label')?.textContent).toBe('Checkout flow')
+    expect(handle.getViewport().scale).toBeGreaterThan(0)
+
+    handle.setPages([])
+    expect(sidebar.hidden).toBe(true)
+    expect(handle.getActivePageId()).toBeNull()
+    expect(container.querySelectorAll('.mc-mockup').length).toBe(0)
+
+    handle.destroy()
+  })
+
+  it('reloadMockups() reloads all or only targeted iframes with a cache-busting _mc_r param', () => {
+    const pages = structuredClone(PAGES)
+    pages[0]!.groups[0]!.items[1]!.src = '?state=order-mobile#top'
+    const container = document.getElementById('root')!
+    const handle = mountMockupCanvas(container, { pages, stateEndpoint: false })
+    const src = (id: string) =>
+      new URL(container.querySelector<HTMLIFrameElement>(`[data-mc-mockup-id="${id}"] iframe`)!.src)
+
+    handle.reloadMockups()
+    expect(src('A.1').searchParams.get('_mc_r')).toBe('1')
+    expect(src('A.1').searchParams.get('state')).toBe('order-default')
+    expect(src('A.2').searchParams.get('_mc_r')).toBe('1')
+    expect(src('A.2').hash).toBe('#top')
+    expect(src('B.1').searchParams.get('_mc_r')).toBe('1')
+
+    handle.reloadMockups(['A.2'])
+    expect(src('A.2').searchParams.get('_mc_r')).toBe('2')
+    expect(src('A.2').searchParams.getAll('_mc_r')).toHaveLength(1)
+    expect(src('A.1').searchParams.get('_mc_r')).toBe('1')
+
+    const before = ['A.1', 'A.2', 'B.1'].map((id) => src(id).toString())
+    handle.reloadMockups([])
+    expect(['A.1', 'A.2', 'B.1'].map((id) => src(id).toString())).toEqual(before)
 
     handle.destroy()
   })

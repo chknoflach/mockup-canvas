@@ -67,7 +67,10 @@ export interface CanvasNote {
 }
 export interface CanvasPersistedState {
     notes: CanvasNote[];
-    /** Mockup IDs marked as changed from the last agent turn. */
+    /**
+     * Mockups marked as changed from the last agent turn: bare IDs ("A.1", any page) or
+     * page-scoped keys ("checkout:A.1") when the same mockup ID exists on several pages.
+     */
     changedMockups: string[];
 }
 export interface MockupCanvasConfig {
@@ -113,8 +116,18 @@ export interface MockupCanvasHandle {
     setChangesMode(enabled: boolean): void;
     /** Read whether changes mode is currently active. */
     isChangesMode(): boolean;
-    /** Mark which mockups have changes from the last turn (merges with item.changed). */
+    /** Mark which mockups have changes from the last turn (bare IDs or "pageId:mockupId"; merges with item.changed). */
     setChangedMockups(mockupIds: string[]): void;
+    /**
+     * Replace the canvas pages live. Keeps the active page and viewport; when only iframe `src`
+     * or `changed` differ, patches in place so only the affected iframes reload.
+     */
+    setPages(pages: CanvasPage[]): void;
+    /**
+     * Reload iframes on the active page with a cache-busting param: all when called without
+     * arguments, only the given mockup IDs otherwise (an empty list reloads nothing).
+     */
+    reloadMockups(mockupIds?: string[]): void;
     /** Read all current notes (open and resolved). */
     getNotes(): CanvasNote[];
     /** Read the current viewport transform. */

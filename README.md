@@ -5,7 +5,7 @@ Zero-dependency, framework-agnostic multi-page infinite canvas for code-backed d
 ## Install
 
 ```bash
-pnpm add -D github:chknoflach/mockup-canvas#v0.1.0
+pnpm add -D github:chknoflach/mockup-canvas#v0.1.2
 ```
 
 Prebuilt `dist/` assets are committed to the repo, so no install/build scripts are required under pnpm's `allowBuilds` policy.
@@ -48,6 +48,23 @@ export default defineConfig({
 ```
 
 For non-Vite Node dev servers, mount `createMockupCanvasMiddleware()` from `mockup-canvas/server`.
+
+Writes are read-modify-write against the latest server state, so notes an agent resolved or changed markers it set on disk are never overwritten by an open tab. A dev-server restart or a missed poll only pauses sync; the tab reconnects on its own.
+
+`changedMockups` takes bare mockup IDs (`"A.1"`, matches that ID on every page) or page-scoped keys (`"checkout:A.1"`) when several pages reuse the same mockup IDs.
+
+### Live updates
+
+```ts
+const canvas = mountMockupCanvas(root, { pages: [] })
+
+// Replace pages at any time; the active page and viewport stay put. When only an item's `src`
+// (e.g. a `?v=<hash>` token) or `changed` flag differs, just that iframe reloads.
+canvas.setPages(nextPages)
+
+// Reload iframes on the active page (all, or by mockup ID) with a cache-busting `_mc_r` param.
+canvas.reloadMockups(['A.2'])
+```
 
 ## Shortcuts
 
