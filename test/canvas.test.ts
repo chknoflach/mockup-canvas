@@ -72,35 +72,38 @@ describe('mountMockupCanvas', () => {
     handle.destroy()
   })
 
-  it('renders big-type group headers and switches pages via side-panel and responsive dropdown', () => {
+  it('renders big-type group headers and switches pages via the top-left dropdown', () => {
     const container = document.getElementById('root')!
     const handle = mountMockupCanvas(container, { pages: PAGES })
 
     const groupTitles = Array.from(container.querySelectorAll('.mc-group-header')).map((el) => el.textContent)
     expect(groupTitles).toEqual(['Order summary', 'Payment states'])
 
-    // Switch via side-panel list
-    const sidePasskeyBtn = container.querySelector<HTMLButtonElement>(
-      '[data-mc-page-source="sidebar"][data-mc-page-id="passkeys"]',
-    )!
-    sidePasskeyBtn.click()
-    expect(handle.getActivePageId()).toBe('passkeys')
-    expect(container.querySelectorAll('.mc-mockup').length).toBe(1)
-    expect(container.querySelector('.mc-mockup-id')?.textContent).toBe('C.1')
-    expect(container.querySelector('.mc-dropdown-label')?.textContent).toBe('Passkey setup')
-
-    // Switch back via responsive top-left dropdown
+    // The dropdown is the only page navigation, with exactly one item per page
+    expect(container.querySelector('.mc-sidebar')).toBeNull()
     const trigger = container.querySelector<HTMLButtonElement>('.mc-dropdown-trigger')!
     const menu = container.querySelector<HTMLElement>('.mc-dropdown-menu')!
+    const pageItem = (pageId: string) =>
+      menu.querySelector<HTMLButtonElement>(`.mc-page-item[data-mc-page-id="${pageId}"]`)!
+    expect(container.querySelectorAll('.mc-page-item').length).toBe(PAGES.length)
     expect(menu.hidden).toBe(true)
+
     trigger.click()
     expect(menu.hidden).toBe(false)
     expect(trigger.getAttribute('aria-expanded')).toBe('true')
+    pageItem('passkeys').click()
+    expect(handle.getActivePageId()).toBe('passkeys')
+    expect(menu.hidden).toBe(true)
+    expect(container.querySelectorAll('.mc-mockup').length).toBe(1)
+    expect(container.querySelector('.mc-mockup-id')?.textContent).toBe('C.1')
+    expect(container.querySelector('.mc-dropdown-label')?.textContent).toBe('Passkey setup')
+    expect(pageItem('passkeys').getAttribute('aria-current')).toBe('page')
+    expect(pageItem('checkout').hasAttribute('aria-current')).toBe(false)
 
-    const dropCheckoutBtn = container.querySelector<HTMLButtonElement>(
-      '[data-mc-page-source="dropdown"][data-mc-page-id="checkout"]',
-    )!
-    dropCheckoutBtn.click()
+    // Switch back via the dropdown
+    trigger.click()
+    expect(menu.hidden).toBe(false)
+    pageItem('checkout').click()
     expect(handle.getActivePageId()).toBe('checkout')
     expect(menu.hidden).toBe(true)
     expect(trigger.getAttribute('aria-expanded')).toBe('false')
@@ -122,6 +125,15 @@ describe('mountMockupCanvas', () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
     expect(menu.hidden).toBe(true)
     expect(handle.getActivePageId()).toBe('passkeys')
+
+    // Focusing a page button (e.g. via Tab) aligns keyboard highlight so Enter activates it
+    trigger.click()
+    expect(menu.hidden).toBe(false)
+    pageItem('checkout').focus()
+    expect(menu.querySelector<HTMLElement>('[data-mc-highlighted="true"]')?.dataset.mcPageId).toBe('checkout')
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+    expect(menu.hidden).toBe(true)
+    expect(handle.getActivePageId()).toBe('checkout')
 
     // Space again toggles open, then Space again closes without switching
     window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Space', key: ' ' }))
@@ -321,10 +333,10 @@ describe('mountMockupCanvas', () => {
 
     // Page selector shows changed dot on checkout (has changes) and hides it on passkeys (no changes)
     const checkoutDot = container.querySelector<HTMLElement>(
-      '[data-mc-page-source="sidebar"][data-mc-page-id="checkout"] .mc-page-changed-dot',
+      '.mc-dropdown-menu [data-mc-page-id="checkout"] .mc-page-changed-dot',
     )!
     const passkeysDot = container.querySelector<HTMLElement>(
-      '[data-mc-page-source="sidebar"][data-mc-page-id="passkeys"] .mc-page-changed-dot',
+      '.mc-dropdown-menu [data-mc-page-id="passkeys"] .mc-page-changed-dot',
     )!
     expect(checkoutDot.hidden).toBe(false)
     expect(passkeysDot.hidden).toBe(true)
@@ -536,7 +548,7 @@ describe('mountMockupCanvas', () => {
     const pill = () => container.querySelector<HTMLElement>('[data-mc-mockup-id="A.1"] .mc-mockup-id')!
     const dot = (pageId: string) =>
       container.querySelector<HTMLElement>(
-        `[data-mc-page-source="sidebar"][data-mc-page-id="${pageId}"] .mc-page-changed-dot`,
+        `.mc-dropdown-menu [data-mc-page-id="${pageId}"] .mc-page-changed-dot`,
       )!
 
     handle.setChangedMockups(['pageA:A.1'])
@@ -585,10 +597,9 @@ describe('mountMockupCanvas', () => {
     expect(
       container.querySelector<HTMLElement>('[data-mc-mockup-id="B.1"] .mc-mockup-id')!.dataset.mcChanged,
     ).toBe('true')
-    expect(container.querySelectorAll('[data-mc-page-source="sidebar"]').length).toBe(3)
-    expect(container.querySelectorAll('[data-mc-page-source="dropdown"]').length).toBe(3)
+    expect(container.querySelectorAll('.mc-dropdown-menu .mc-page-item').length).toBe(3)
     expect(
-      container.querySelector('[data-mc-page-source="sidebar"][data-mc-page-id="checkout"]')!.getAttribute('aria-current'),
+      container.querySelector('.mc-dropdown-menu [data-mc-page-id="checkout"]')!.getAttribute('aria-current'),
     ).toBe('page')
 
     // Structural change (A.2 resized): cards are patched in place, viewport and static/active modes persist.
@@ -659,22 +670,22 @@ describe('mountMockupCanvas', () => {
   it('setPages() starts from an empty canvas and tears down cleanly back to empty', () => {
     const container = document.getElementById('root')!
     const handle = mountMockupCanvas(container, { pages: [], stateEndpoint: false })
-    const sidebar = container.querySelector<HTMLElement>('.mc-sidebar')!
+    expect(container.querySelector('.mc-sidebar')).toBeNull()
     const dropdown = container.querySelector<HTMLElement>('.mc-dropdown')!
-    expect(sidebar.hidden).toBe(true)
     expect(dropdown.hidden).toBe(true)
     expect(handle.getActivePageId()).toBeNull()
 
     handle.setPages(PAGES)
-    expect(sidebar.hidden).toBe(false)
     expect(dropdown.hidden).toBe(false)
+    expect(container.querySelectorAll('.mc-dropdown-menu .mc-page-item').length).toBe(PAGES.length)
     expect(handle.getActivePageId()).toBe('checkout')
     expect(container.querySelectorAll('.mc-mockup').length).toBe(3)
     expect(container.querySelector('.mc-dropdown-label')?.textContent).toBe('Checkout flow')
     expect(handle.getViewport().scale).toBeGreaterThan(0)
 
     handle.setPages([])
-    expect(sidebar.hidden).toBe(true)
+    expect(dropdown.hidden).toBe(true)
+    expect(container.querySelectorAll('.mc-page-item').length).toBe(0)
     expect(handle.getActivePageId()).toBeNull()
     expect(container.querySelectorAll('.mc-mockup').length).toBe(0)
 
