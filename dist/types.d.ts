@@ -45,7 +45,17 @@ export interface NoteElementInfo {
     /** Element bounding box in mockup-local CSS pixels. */
     rect: Rect;
 }
-export type NoteStatus = 'open' | 'resolved';
+/**
+ * `open`: waiting for the agent. `answered`: the agent replied and waits for the user.
+ * `resolved`: done (hidden from the canvas).
+ */
+export type NoteStatus = 'open' | 'answered' | 'resolved';
+export type NoteReplyAuthor = 'agent' | 'user';
+export interface NoteReply {
+    author: NoteReplyAuthor;
+    text: string;
+    createdAt: string;
+}
 export interface CanvasNote {
     /** Stable unique ID for this note record. */
     id: string;
@@ -64,6 +74,8 @@ export interface CanvasNote {
     status: NoteStatus;
     createdAt: string;
     resolvedAt?: string;
+    /** Thread following the initial note text, oldest first (agent answers and user follow-ups). */
+    replies?: NoteReply[];
 }
 export interface CanvasPersistedState {
     notes: CanvasNote[];
@@ -128,7 +140,7 @@ export interface MockupCanvasHandle {
      * arguments, only the given mockup IDs otherwise (an empty list reloads nothing).
      */
     reloadMockups(mockupIds?: string[]): void;
-    /** Read all current notes (open and resolved). */
+    /** Read all current notes (open, answered and resolved). */
     getNotes(): CanvasNote[];
     /** Read the current viewport transform. */
     getViewport(): Viewport;

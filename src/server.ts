@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { dirname, resolve } from 'node:path'
+import { normalizeState } from './notes.js'
 import type { CanvasPersistedState } from './types.js'
 
 export const DEFAULT_STATE_ENDPOINT = '/__mockup-canvas/state'
@@ -12,12 +13,7 @@ function emptyState(): CanvasPersistedState {
 
 export function readStateFile(filePath: string): CanvasPersistedState {
   try {
-    const raw = readFileSync(filePath, 'utf8')
-    const parsed = JSON.parse(raw) as Partial<CanvasPersistedState>
-    return {
-      notes: Array.isArray(parsed.notes) ? parsed.notes : [],
-      changedMockups: Array.isArray(parsed.changedMockups) ? parsed.changedMockups : [],
-    }
+    return normalizeState(JSON.parse(readFileSync(filePath, 'utf8')))
   } catch {
     return emptyState()
   }
@@ -69,11 +65,9 @@ export function createMockupCanvasMiddleware(options: MiddlewareOptions = {}) {
       req.on('end', () => {
         try {
           const body = Buffer.concat(chunks).toString('utf8')
-          const parsed = JSON.parse(body) as Partial<CanvasPersistedState>
-          const nextState: CanvasPersistedState = {
-            notes: Array.isArray(parsed.notes) ? parsed.notes : [],
-            changedMockups: Array.isArray(parsed.changedMockups) ? parsed.changedMockups : [],
-          }
+          const parsed: unknown = JSON.parse(body)
+          if (!parsed || typeof parsed !== 'object') throw new Error('Invalid state body')
+          const nextState = normalizeState(parsed)
           writeStateFile(filePath, nextState)
           res.statusCode = 200
           res.setHeader('Content-Type', 'application/json')

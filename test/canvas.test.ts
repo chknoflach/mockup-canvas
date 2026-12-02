@@ -891,6 +891,242 @@ describe('mountMockupCanvas', () => {
     handle.destroy()
   })
 
+  describe('note replies', () => {
+    const baseNote = (letter: string, extra: Partial<CanvasNote>): CanvasNote => ({
+      id: `note-${letter}`,
+      letter,
+      pageId: 'checkout',
+      mockupId: 'A.1',
+      mockupTitle: 'Default',
+      x: 40 + letter.charCodeAt(0),
+      y: 60,
+      text: '',
+      element: { tag: 'button', selector: 'button.cta', rect: { x: 20, y: 40, width: 120, height: 36 } },
+      status: 'open',
+      createdAt: '2026-12-01T09:00:00.000Z',
+      ...extra,
+    })
+
+    const seeded = (): CanvasNote[] => [
+      baseNote('A', { text: 'Bigger title' }),
+      baseNote('B', {
+        text: 'Make the CTA green',
+        status: 'answered',
+        replies: [
+          { author: 'agent', text: 'Switched to the brand green', createdAt: '2026-12-01T09:05:00.000Z' },
+        ],
+      }),
+      baseNote('C', { text: 'Old one', status: 'resolved', resolvedAt: '2026-12-01T09:01:00.000Z' }),
+    ]
+
+    async function mountSeeded(notes: CanvasNote[] = seeded()) {
+      window.localStorage.setItem('mockup-canvas:state', JSON.stringify({ notes, changedMockups: [] }))
+      const container = document.getElementById('root')!
+      const handle = mountMockupCanvas(container, { pages: PAGES, stateEndpoint: false })
+      await vi.waitFor(() => expect(handle.getNotes()).toHaveLength(notes.length))
+      const pin = (letter: string) =>
+        container.querySelector<HTMLButtonElement>(`.mc-note-pin[data-mc-note-letter="${letter}"]`)
+      const stored = (): CanvasPersistedState => JSON.parse(window.localStorage.getItem('mockup-canvas:state')!)
+      return { container, handle, pin, stored }
+    }
+
+    it('renders answered pins louder next to open pins and keeps their letters taken', async () => {
+      const { container, handle, pin } = await mountSeeded()
+
+      expect(container.querySelectorAll('.mc-note-pin')).toHaveLength(2)
+      expect(pin('A')?.dataset.mcNoteStatus).toBe('open')
+      expect(pin('B')?.dataset.mcNoteStatus).toBe('answered')
+      expect(pin('B')?.title).toBe('B: Switched to the brand green')
+      expect(pin('C')).toBeNull()
+
+      expect(stylesCss).toMatch(/\.mc-note-pin\[data-mc-note-status='answered'\]\s*\{[^}]*box-shadow: 0 0 0 3px var\(--mc-replied-ring\)/)
+
+      // A new note skips the answered "B" and reuses the resolved "C".
+      handle.setNoteMode(true)
+      const shield = container.querySelector<HTMLElement>('[data-mc-mockup-id="A.2"] .mc-static-shield')!
+      shield.dispatchEvent(new MouseEvent('pointerdown', { button: 0, clientX: 50, clientY: 60, bubbles: true }))
+      expect(container.querySelector('[data-mc-note-draft="true"]')?.textContent).toBe('C')
+
+      handle.destroy()
+    })
+
+    it('shows the thread in order with an inline resolve, and sends follow-ups back to the agent', async () => {
+      const { container, handle, pin, stored } = await mountSeeded()
+      const popover = container.querySelector<HTMLElement>('.mc-note-popover')!
+
+      // Un-replied notes keep the bare input.
+      pin('A')!.click()
+      expect(popover.dataset.mcNoteView).toBe('bare')
+      expect(container.querySelector<HTMLTextAreaElement>('.mc-note-input')!.value).toBe('Bigger title')
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      expect(popover.hidden).toBe(true)
+
+      pin('B')!.click()
+      expect(popover.hidden).toBe(false)
+      expect(popover.dataset.mcNoteView).toBe('thread')
+      const messages = Array.from(popover.querySelectorAll<HTMLElement>('.mc-note-thread .mc-note-msg'))
+      expect(messages.map((m) => [m.dataset.mcAuthor, m.querySelector('.mc-note-msg-text')?.textContent])).toEqual([
+        ['user', 'Make the CTA green'],
+        ['agent', 'Switched to the brand green'],
+      ])
+      const resolve = popover.querySelector<HTMLButtonElement>('.mc-note-resolve')!
+      expect(resolve.parentElement).toBe(messages[1])
+      expect(resolve.title).toBe('Resolve')
+
+      // Empty follow-up: nothing happens.
+      const reply = popover.querySelector<HTMLTextAreaElement>('.mc-note-reply-input')!
+      expect(document.activeElement).toBe(reply)
+      reply.value = '   '
+      reply.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      expect(popover.hidden).toBe(false)
+      expect(handle.getNotes().find((n) => n.id === 'note-B')?.replies).toHaveLength(1)
+
+      // Follow-up: appended as the user's reply and the note goes back to the agent.
+      reply.value = 'Slightly darker please'
+      reply.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      expect(popover.hidden).toBe(true)
+      const followed = handle.getNotes().find((n) => n.id === 'note-B')!
+      expect(followed.status).toBe('open')
+      expect(followed.replies?.map((r) => [r.author, r.text])).toEqual([
+        ['agent', 'Switched to the brand green'],
+        ['user', 'Slightly darker please'],
+      ])
+      expect(typeof followed.replies?.[1]?.createdAt).toBe('string')
+      expect(pin('B')?.dataset.mcNoteStatus).toBe('open')
+      expect(pin('B')?.title).toBe('B: Slightly darker please')
+      await vi.waitFor(() => expect(stored().notes.find((n) => n.id === 'note-B')?.replies).toHaveLength(2))
+
+      // Still threaded after the follow-up; ✓ resolves and removes the pin.
+      pin('B')!.click()
+      expect(popover.dataset.mcNoteView).toBe('thread')
+      expect(popover.querySelectorAll('.mc-note-msg')).toHaveLength(3)
+      popover.querySelector<HTMLButtonElement>('.mc-note-resolve')!.click()
+      expect(popover.hidden).toBe(true)
+      const resolved = handle.getNotes().find((n) => n.id === 'note-B')!
+      expect(resolved.status).toBe('resolved')
+      expect(resolved.resolvedAt).toEqual(expect.any(String))
+      expect(pin('B')).toBeNull()
+      await vi.waitFor(() => expect(stored().notes.find((n) => n.id === 'note-B')?.status).toBe('resolved'))
+
+      handle.destroy()
+    })
+
+    it('drags the popover temporarily: survives pan/zoom, resets on reopen, never persists', async () => {
+      const { container, handle, pin, stored } = await mountSeeded()
+      const popover = container.querySelector<HTMLElement>('.mc-note-popover')!
+      const at = () => ({ left: parseFloat(popover.style.left), top: parseFloat(popover.style.top) })
+
+      pin('B')!.click()
+      const placed = at()
+      const before = handle.getViewport()
+      const thread = popover.querySelector<HTMLElement>('.mc-note-thread')!
+      thread.dispatchEvent(new MouseEvent('pointerdown', { button: 0, clientX: 300, clientY: 300, bubbles: true }))
+      expect(popover.dataset.mcDragging).toBe('true')
+      popover.dispatchEvent(new MouseEvent('pointermove', { clientX: 260, clientY: 280, bubbles: true }))
+      popover.dispatchEvent(new MouseEvent('pointerup', { clientX: 260, clientY: 280, bubbles: true }))
+      const dragged = { left: placed.left - 40, top: placed.top - 20 }
+      expect(at()).toEqual(dragged)
+      expect(popover.dataset.mcDragging).toBeUndefined()
+      expect(handle.getViewport()).toEqual(before)
+
+      // Pan + zoom keep the dragged spot.
+      handle.goTo({ pageId: 'checkout', mockupId: 'B.1', zoom: 'fill', animate: false })
+      expect(handle.getViewport()).not.toEqual(before)
+      expect(at()).toEqual(dragged)
+      expect(popover.hidden).toBe(false)
+
+      // Closing and reopening restores smart placement.
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      expect(popover.hidden).toBe(true)
+      handle.recenter(false)
+      expect(handle.getViewport()).toEqual(before)
+      pin('B')!.click()
+      expect(at()).toEqual(placed)
+
+      // Bare popover: a press in the empty input drags only after the pointer travels.
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      handle.setNoteMode(true)
+      const shield = container.querySelector<HTMLElement>('[data-mc-mockup-id="A.2"] .mc-static-shield')!
+      shield.dispatchEvent(new MouseEvent('pointerdown', { button: 0, clientX: 50, clientY: 60, bubbles: true }))
+      const input = container.querySelector<HTMLTextAreaElement>('.mc-note-input')!
+      const bareAt = at()
+      input.dispatchEvent(new MouseEvent('pointerdown', { button: 0, clientX: 100, clientY: 100, bubbles: true }))
+      popover.dispatchEvent(new MouseEvent('pointermove', { clientX: 102, clientY: 101, bubbles: true }))
+      expect(at()).toEqual(bareAt)
+      popover.dispatchEvent(new MouseEvent('pointermove', { clientX: 130, clientY: 110, bubbles: true }))
+      popover.dispatchEvent(new MouseEvent('pointerup', { clientX: 130, clientY: 110, bubbles: true }))
+      expect(at()).toEqual({ left: bareAt.left + 30, top: bareAt.top + 10 })
+
+      expect(JSON.stringify(stored())).not.toContain('draggedPos')
+      expect(JSON.stringify(handle.getNotes())).not.toMatch(/dragged|left|top/)
+      handle.destroy()
+    })
+
+    it('keeps non-empty bare text selectable, drags outward from the border band, and cleans up aborted drags', async () => {
+      const { container, handle, pin } = await mountSeeded()
+      const popover = container.querySelector<HTMLElement>('.mc-note-popover')!
+      const at = () => ({ left: parseFloat(popover.style.left), top: parseFloat(popover.style.top) })
+
+      pin('A')!.click()
+      const input = container.querySelector<HTMLTextAreaElement>('.mc-note-input')!
+      const placed = at()
+      vi.spyOn(popover, 'getBoundingClientRect').mockReturnValue({
+        left: placed.left,
+        top: placed.top,
+        right: placed.left + 260,
+        bottom: placed.top + 84,
+        width: 260,
+        height: 84,
+        x: placed.left,
+        y: placed.top,
+        toJSON: () => ({}),
+      })
+
+      // Interior drag on non-empty input does not move the popover (preserves text selection).
+      input.dispatchEvent(
+        new MouseEvent('pointerdown', { button: 0, clientX: placed.left + 80, clientY: placed.top + 40, bubbles: true }),
+      )
+      window.dispatchEvent(new MouseEvent('pointermove', { clientX: placed.left + 120, clientY: placed.top + 60 }))
+      window.dispatchEvent(new MouseEvent('pointerup', { clientX: placed.left + 120, clientY: placed.top + 60 }))
+      expect(at()).toEqual(placed)
+
+      // Press in the 10px edge band, release outside before the 4px threshold: hover later must NOT drag.
+      input.dispatchEvent(
+        new MouseEvent('pointerdown', { button: 0, clientX: placed.left + 4, clientY: placed.top + 4, bubbles: true }),
+      )
+      window.dispatchEvent(new MouseEvent('pointerup', { clientX: placed.left - 1, clientY: placed.top - 1 }))
+      window.dispatchEvent(new MouseEvent('pointermove', { clientX: placed.left + 90, clientY: placed.top + 90 }))
+      expect(at()).toEqual(placed)
+
+      // Drag outward from the top 10px band (moves past el onto window): drags cleanly.
+      input.dispatchEvent(
+        new MouseEvent('pointerdown', { button: 0, clientX: placed.left + 40, clientY: placed.top + 4, bubbles: true }),
+      )
+      window.dispatchEvent(new MouseEvent('pointermove', { clientX: placed.left + 40, clientY: placed.top - 26 }))
+      window.dispatchEvent(new MouseEvent('pointerup', { clientX: placed.left + 40, clientY: placed.top - 26 }))
+      expect(at()).toEqual({ left: placed.left, top: Math.max(8, placed.top - 30) })
+
+      // Thread view: pressing inside replyInput or on Resolve never starts a drag.
+      pin('B')!.click()
+      const threadAt = at()
+      const reply = popover.querySelector<HTMLTextAreaElement>('.mc-note-reply-input')!
+      reply.dispatchEvent(new MouseEvent('pointerdown', { button: 0, clientX: 200, clientY: 200, bubbles: true }))
+      window.dispatchEvent(new MouseEvent('pointermove', { clientX: 260, clientY: 240 }))
+      window.dispatchEvent(new MouseEvent('pointerup', { clientX: 260, clientY: 240 }))
+      expect(at()).toEqual(threadAt)
+
+      // Measured offsetWidth/offsetHeight drive placement instead of fallback constants.
+      Object.defineProperty(popover, 'offsetWidth', { configurable: true, value: 420 })
+      Object.defineProperty(popover, 'offsetHeight', { configurable: true, value: 300 })
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      pin('B')!.click()
+      expect(parseFloat(popover.style.left) + 420).toBeLessThanOrEqual(1280 - 16)
+      expect(parseFloat(popover.style.top) + 300).toBeLessThanOrEqual(800 - 16)
+
+      handle.destroy()
+    })
+  })
+
   it('contains zero blur() calls anywhere in styles.css', () => {
     expect(stylesCss).toContain('.mc-root')
     expect(stylesCss).not.toMatch(/blur\s*\(/i)

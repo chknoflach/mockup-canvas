@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createStateStore, indexToLetter, nextNoteLetter } from '../src/notes'
-import type { CanvasNote, CanvasPersistedState } from '../src/types'
+import { computePopoverPosition } from '../src/note-popover'
+import { createStateStore, indexToLetter, nextNoteLetter, normalizeState } from '../src/notes'
+import type { CanvasNote, CanvasPersistedState, NoteStatus, Rect } from '../src/types'
 
-function makeNote(letter: string, status: 'open' | 'resolved' = 'open'): CanvasNote {
+function makeNote(letter: string, status: NoteStatus = 'open'): CanvasNote {
   return {
     id: `n-${letter}`,
     letter,
@@ -31,6 +32,75 @@ describe('note helpers', () => {
     expect(nextNoteLetter([])).toBe('A')
     expect(nextNoteLetter([makeNote('A')])).toBe('B')
     expect(nextNoteLetter([makeNote('A'), makeNote('C')])).toBe('B')
+  })
+
+  it('never reuses the letter of an answered pin, but frees resolved ones', () => {
+    const page = [makeNote('A', 'open'), makeNote('B', 'answered'), makeNote('C', 'resolved')]
+    expect(nextNoteLetter(page)).toBe('C')
+    expect(nextNoteLetter([makeNote('A', 'answered')])).toBe('B')
+  })
+
+  it('keeps note replies through state normalization and drops malformed entries', () => {
+    const agent = { author: 'agent', text: 'Done, tighter now', createdAt: '2026-12-01T10:00:00.000Z' }
+    const state = normalizeState({
+      notes: [
+        { ...makeNote('A', 'answered'), replies: [agent, { author: 'bot', text: 1 }] },
+        { ...makeNote('B'), replies: 'nope' },
+        makeNote('C'),
+      ],
+      changedMockups: ['A.1', 3],
+    })
+    expect(state.notes[0]?.replies).toEqual([agent])
+    expect(state.notes[1]).not.toHaveProperty('replies')
+    expect(state.notes[2]).toEqual(makeNote('C'))
+    expect(state.changedMockups).toEqual(['A.1'])
+  })
+})
+
+describe('computePopoverPosition', () => {
+  const viewport = { width: 1280, height: 800 }
+  const popover = { width: 260, height: 84 }
+  const rectOf = (p: { left: number; top: number }): Rect => ({ x: p.left, y: p.top, ...popover })
+  const overlaps = (a: Rect, b: Rect) =>
+    a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+  const inView = (p: { left: number; top: number }) =>
+    p.left >= 16 && p.left + popover.width <= viewport.width - 16 && p.top >= 60 && p.top + popover.height <= viewport.height - 16
+
+  it('puts the popover right next to a small button without covering it', () => {
+    const el = { x: 400, y: 300, width: 80, height: 32 }
+    const pos = computePopoverPosition({ elementRect: el, pin: { x: 440, y: 316 }, popover, viewport })
+    expect(overlaps(rectOf(pos), el)).toBe(false)
+    expect(inView(pos)).toBe(true)
+    // Below the button, centered on the pin (closest clear side).
+    expect(pos).toEqual({ left: 310, top: 344 })
+  })
+
+  it('places below a wide row near the click instead of jumping past its far end', () => {
+    const el = { x: 100, y: 300, width: 1000, height: 40 }
+    const pos = computePopoverPosition({ elementRect: el, pin: { x: 800, y: 320 }, popover, viewport })
+    expect(pos).toEqual({ left: 670, top: 352 })
+  })
+
+  it('places beside a tall sidebar near the click', () => {
+    const el = { x: 0, y: 60, width: 240, height: 740 }
+    const pos = computePopoverPosition({ elementRect: el, pin: { x: 120, y: 400 }, popover, viewport })
+    expect(pos).toEqual({ left: 252, top: 358 })
+  })
+
+  it('avoids covering an element at the right edge of the viewport', () => {
+    const el = { x: 1150, y: 300, width: 110, height: 40 }
+    const pos = computePopoverPosition({ elementRect: el, pin: { x: 1200, y: 320 }, popover, viewport })
+    expect(overlaps(rectOf(pos), el)).toBe(false)
+    expect(inView(pos)).toBe(true)
+  })
+
+  it('falls back to the clearest spot beside the pin when the element fills the view', () => {
+    const el = { x: 0, y: 0, width: 1280, height: 800 }
+    const pin = { x: 640, y: 400 }
+    const pos = computePopoverPosition({ elementRect: el, pin, popover, viewport })
+    const pinBox = { x: pin.x - 14, y: pin.y - 14, width: 28, height: 28 }
+    expect(overlaps(rectOf(pos), pinBox)).toBe(false)
+    expect(pos).toEqual({ left: 658, top: 358 })
   })
 })
 

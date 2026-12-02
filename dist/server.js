@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
+import { normalizeState } from './notes.js';
 export const DEFAULT_STATE_ENDPOINT = '/__mockup-canvas/state';
 export const DEFAULT_STATE_FILE = '.mockup-canvas/state.json';
 function emptyState() {
@@ -7,12 +8,7 @@ function emptyState() {
 }
 export function readStateFile(filePath) {
     try {
-        const raw = readFileSync(filePath, 'utf8');
-        const parsed = JSON.parse(raw);
-        return {
-            notes: Array.isArray(parsed.notes) ? parsed.notes : [],
-            changedMockups: Array.isArray(parsed.changedMockups) ? parsed.changedMockups : [],
-        };
+        return normalizeState(JSON.parse(readFileSync(filePath, 'utf8')));
     }
     catch {
         return emptyState();
@@ -50,10 +46,9 @@ export function createMockupCanvasMiddleware(options = {}) {
                 try {
                     const body = Buffer.concat(chunks).toString('utf8');
                     const parsed = JSON.parse(body);
-                    const nextState = {
-                        notes: Array.isArray(parsed.notes) ? parsed.notes : [],
-                        changedMockups: Array.isArray(parsed.changedMockups) ? parsed.changedMockups : [],
-                    };
+                    if (!parsed || typeof parsed !== 'object')
+                        throw new Error('Invalid state body');
+                    const nextState = normalizeState(parsed);
                     writeStateFile(filePath, nextState);
                     res.statusCode = 200;
                     res.setHeader('Content-Type', 'application/json');

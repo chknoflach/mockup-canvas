@@ -1,4 +1,9 @@
-import type { CanvasNote, CanvasPersistedState, NoteElementInfo, Rect } from './types.js'
+import type { CanvasNote, CanvasPersistedState, NoteElementInfo, NoteReply, Rect } from './types.js'
+
+/** Notes that show a pin on the canvas and hold their letter: waiting on the agent or on the user. */
+export function isVisibleNote(note: CanvasNote): boolean {
+  return note.status === 'open' || note.status === 'answered'
+}
 
 /** Convert a 0-based index to spreadsheet-style letters: 0 -> "A", 25 -> "Z", 26 -> "AA". */
 export function indexToLetter(index: number): string {
@@ -11,9 +16,9 @@ export function indexToLetter(index: number): string {
   return out
 }
 
-/** Pick the next unused letter among open notes on a page (starts at "A"). */
-export function nextNoteLetter(openNotesOnPage: CanvasNote[]): string {
-  const used = new Set(openNotesOnPage.map((n) => n.letter))
+/** Pick the next letter not used by a visible note among `notesOnPage` (starts at "A"). */
+export function nextNoteLetter(notesOnPage: CanvasNote[]): string {
+  const used = new Set(notesOnPage.filter(isVisibleNote).map((n) => n.letter))
   let idx = 0
   while (used.has(indexToLetter(idx))) {
     idx += 1
@@ -191,12 +196,34 @@ export function inspectMockupElement(options: {
 
 const LOCAL_STATE_KEY = 'mockup-canvas:state'
 
-function normalizeState(raw: unknown): CanvasPersistedState {
+function isNoteReply(raw: unknown): raw is NoteReply {
+  if (!raw || typeof raw !== 'object') return false
+  const rec = raw as Record<string, unknown>
+  return (
+    (rec.author === 'agent' || rec.author === 'user') &&
+    typeof rec.text === 'string' &&
+    typeof rec.createdAt === 'string'
+  )
+}
+
+/** Keep a note as stored, dropping only malformed reply entries (and `replies` when not a list). */
+function normalizeNote(note: CanvasNote): CanvasNote {
+  if (note.replies === undefined) return note
+  const { replies, ...rest } = note
+  return Array.isArray(replies) ? { ...rest, replies: replies.filter(isNoteReply) } : rest
+}
+
+/** Coerce any parsed JSON into a state snapshot (shared by the browser store and the dev server). */
+export function normalizeState(raw: unknown): CanvasPersistedState {
   if (!raw || typeof raw !== 'object') {
     return { notes: [], changedMockups: [] }
   }
   const rec = raw as Record<string, unknown>
-  const notes = Array.isArray(rec.notes) ? (rec.notes as CanvasNote[]) : []
+  const notes = Array.isArray(rec.notes)
+    ? (rec.notes as unknown[])
+        .filter((n): n is CanvasNote => Boolean(n) && typeof n === 'object')
+        .map(normalizeNote)
+    : []
   const changedMockups = Array.isArray(rec.changedMockups)
     ? rec.changedMockups.filter((v): v is string => typeof v === 'string')
     : []

@@ -1,8 +1,10 @@
 import type { CanvasNote, CanvasPersistedState, NoteElementInfo } from './types.js';
+/** Notes that show a pin on the canvas and hold their letter: waiting on the agent or on the user. */
+export declare function isVisibleNote(note: CanvasNote): boolean;
 /** Convert a 0-based index to spreadsheet-style letters: 0 -> "A", 25 -> "Z", 26 -> "AA". */
 export declare function indexToLetter(index: number): string;
-/** Pick the next unused letter among open notes on a page (starts at "A"). */
-export declare function nextNoteLetter(openNotesOnPage: CanvasNote[]): string;
+/** Pick the next letter not used by a visible note among `notesOnPage` (starts at "A"). */
+export declare function nextNoteLetter(notesOnPage: CanvasNote[]): string;
 /** Build a compact, human- and agent-readable CSS selector path for an element. */
 export declare function describeElementSelector(el: Element): string;
 export interface InspectedTarget {
@@ -22,6 +24,8 @@ export declare function inspectMockupElement(options: {
     clientY: number;
     scale: number;
 }): InspectedTarget | null;
+/** Coerce any parsed JSON into a state snapshot (shared by the browser store and the dev server). */
+export declare function normalizeState(raw: unknown): CanvasPersistedState;
 export interface StateStore {
     /**
      * Read the latest state (server first, falling back to the local cache on transient failure).

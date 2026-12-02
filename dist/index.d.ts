@@ -1,7 +1,8 @@
 export { mountMockupCanvas } from './canvas.js';
 export { computePageLayout, findSpatialNeighbor, MOCKUP_HEADER_HEIGHT, GROUP_HEADER_HEIGHT, type SpatialDirection, } from './layout.js';
-export { describeElementSelector, indexToLetter, inspectMockupElement, nextNoteLetter } from './notes.js';
+export { computePopoverPosition } from './note-popover.js';
+export { describeElementSelector, indexToLetter, inspectMockupElement, isVisibleNote, nextNoteLetter, } from './notes.js';
 export { buildDeepLink, parseDeepLink, resolveTarget } from './url.js';
 export { clampScale, computeFillMockup, computeFitMockup, computeFitViewport, computeNavigateToMockup, computePanToTarget, panBy, zoomAtPoint, MIN_SCALE, MAX_SCALE, } from './viewport.js';
-export type { CanvasNote, CanvasPage, CanvasPersistedState, MockupCanvasConfig, MockupCanvasHandle, MockupGroup, MockupItem, MockupMode, NoteElementInfo, NoteStatus, Rect, Viewport, } from './types.js';
+export type { CanvasNote, CanvasPage, CanvasPersistedState, MockupCanvasConfig, MockupCanvasHandle, MockupGroup, MockupItem, MockupMode, NoteElementInfo, NoteReply, NoteReplyAuthor, NoteStatus, Rect, Viewport, } from './types.js';
 //# sourceMappingURL=index.d.ts.map

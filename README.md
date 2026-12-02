@@ -5,7 +5,7 @@ Zero-dependency, framework-agnostic multi-page infinite canvas for code-backed d
 ## Install
 
 ```bash
-pnpm add -D github:chknoflach/mockup-canvas#v0.1.3
+pnpm add -D github:chknoflach/mockup-canvas#v0.1.4
 ```
 
 Prebuilt `dist/` assets are committed to the repo, so no install/build scripts are required under pnpm's `allowBuilds` policy.
@@ -51,6 +51,19 @@ For non-Vite Node dev servers, mount `createMockupCanvasMiddleware()` from `mock
 
 Writes are read-modify-write against the latest server state, so notes an agent resolved or changed markers it set on disk are never overwritten by an open tab. A dev-server restart or a missed poll only pauses sync; the tab reconnects on its own.
 
+### Note replies
+
+Notes carry an optional `replies` thread (oldest first) for a back-and-forth with an agent:
+
+```jsonc
+{
+  "status": "answered", // "open" = waiting for the agent, "answered" = waiting for the user, "resolved" = done
+  "replies": [{ "author": "agent", "text": "Switched to the brand green", "createdAt": "2026-12-02T10:00:00.000Z" }]
+}
+```
+
+An agent answers by appending an `agent` reply and setting `status: "answered"`; the pin turns orange. Clicking it shows the thread: `✓` resolves the note, a follow-up appends a `user` reply and sets the note back to `open`. Open and answered notes both keep their letter.
+
 `changedMockups` takes bare mockup IDs (`"A.1"`, matches that ID on every page) or page-scoped keys (`"checkout:A.1"`) when several pages reuse the same mockup IDs.
 
 ### Live updates
@@ -74,7 +87,7 @@ canvas.reloadMockups(['A.2'])
 - **Fit / Fill width:** tap `Shift` to toggle fit ↔ fill-width on the current mockup
 - **Pages:** `Space` toggles page selector (`↑`/`↓` + `Enter`, `Esc` or `Space` to close)
 - **Changes mode:** `c` (or top-right toggle) — `←`/`→` step changed screens on the active page, `↓` opens the changed list (`↑`/`↓` + `Enter`, `Esc` to close)
-- **Note mode:** `n` (or top-right note icon) — hover outlines the deepest element, click drops `(A)` + focused note input (`Enter` submits, `Shift+Enter` newline, `Esc` closes input then exits note mode)
+- **Note mode:** `n` (or top-right note icon) — hover outlines the deepest element, click drops `(A)` + focused note input (`Enter` submits, `Shift+Enter` newline, `Esc` closes input then exits note mode). The popover opens beside the targeted element without covering it; drag it anywhere outside its inputs to move it until it closes
 - **Deep-link:** `?page=<pageId>&mockup=<id>` (or `?mockup=<id>`) opens the page and pans only without changing zoom
 
 ## Development

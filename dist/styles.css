@@ -14,6 +14,9 @@
   --mc-accent: #2563eb;
   --mc-accent-fg: #ffffff;
   --mc-accent-tint: rgba(37, 99, 235, 0.09);
+  --mc-replied: #ea580c;
+  --mc-replied-fg: #ffffff;
+  --mc-replied-ring: rgba(234, 88, 12, 0.28);
   --mc-changed-bg: #2563eb;
   --mc-changed-fg: #ffffff;
   --mc-frame-bg: #ffffff;
@@ -56,6 +59,9 @@
     --mc-accent: #3b82f6;
     --mc-accent-fg: #ffffff;
     --mc-accent-tint: rgba(59, 130, 246, 0.14);
+    --mc-replied: #f97316;
+    --mc-replied-fg: #ffffff;
+    --mc-replied-ring: rgba(249, 115, 22, 0.34);
     --mc-changed-bg: #3b82f6;
     --mc-changed-fg: #ffffff;
     --mc-frame-bg: #16161a;
@@ -76,6 +82,9 @@
   --mc-accent: #3b82f6;
   --mc-accent-fg: #ffffff;
   --mc-accent-tint: rgba(59, 130, 246, 0.14);
+  --mc-replied: #f97316;
+  --mc-replied-fg: #ffffff;
+  --mc-replied-ring: rgba(249, 115, 22, 0.34);
   --mc-changed-bg: #3b82f6;
   --mc-changed-fg: #ffffff;
   --mc-frame-bg: #16161a;
@@ -479,7 +488,8 @@
 .mc-mockup-id:focus-visible,
 .mc-note-pin:focus-visible,
 .mc-note-submit:focus-visible,
-.mc-note-delete:focus-visible {
+.mc-note-delete:focus-visible,
+.mc-note-resolve:focus-visible {
   outline: 2px solid var(--mc-text);
   outline-offset: 2px;
 }
@@ -687,7 +697,17 @@
   cursor: pointer;
 }
 
-/* Screen-space floating note input (just the input, no outer frame or headline) */
+/* Agent answered: louder than open pins so waiting replies stand out (crisp ring, no blur) */
+.mc-note-pin[data-mc-note-status='answered'] {
+  min-width: 27px;
+  height: 27px;
+  font-size: 12px;
+  background: var(--mc-replied);
+  color: var(--mc-replied-fg);
+  box-shadow: 0 0 0 3px var(--mc-replied-ring);
+}
+
+/* Screen-space floating note popover: bare input, or reply thread card (no header row) */
 .mc-note-popover {
   position: absolute;
   z-index: 30;
@@ -697,8 +717,107 @@
   -webkit-user-select: text;
 }
 
-.mc-note-popover[hidden] {
+.mc-note-popover[hidden],
+.mc-note-popover [hidden] {
   display: none;
+}
+
+.mc-note-popover[data-mc-note-view='thread'] {
+  width: 284px;
+}
+
+.mc-note-popover[data-mc-dragging='true'],
+.mc-note-popover[data-mc-dragging='true'] * {
+  cursor: grabbing;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.mc-note-bare {
+  position: relative;
+}
+
+.mc-note-card {
+  width: 284px;
+  background: var(--mc-surface);
+  border: 1px solid var(--mc-border-strong);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.mc-note-thread {
+  max-height: 220px;
+  overflow-y: auto;
+  cursor: grab;
+}
+
+.mc-note-msg {
+  padding: 9px 11px;
+  font-family: var(--mc-font-sans);
+  font-size: 13px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--mc-text-muted);
+}
+
+.mc-note-msg + .mc-note-msg {
+  border-top: 1px solid var(--mc-border);
+}
+
+.mc-note-msg[data-mc-author='agent'] {
+  color: var(--mc-text);
+}
+
+.mc-note-msg::after {
+  content: '';
+  display: block;
+  clear: both;
+}
+
+.mc-note-resolve {
+  float: right;
+  width: 22px;
+  height: 20px;
+  margin: 1px -4px 0 6px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  color: var(--mc-text-muted);
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.mc-note-resolve:hover {
+  color: var(--mc-text);
+  background: var(--mc-surface-muted);
+}
+
+.mc-note-reply {
+  position: relative;
+  border-top: 1px solid var(--mc-border);
+}
+
+.mc-note-reply-input {
+  display: block;
+  width: 100%;
+  min-height: 38px;
+  max-height: 120px;
+  resize: none;
+  padding: 9px 36px 9px 11px;
+  background: transparent;
+  color: var(--mc-text);
+  border: none;
+  font-family: var(--mc-font-sans);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.mc-note-reply-input:focus {
+  outline: none;
 }
 
 .mc-note-input {

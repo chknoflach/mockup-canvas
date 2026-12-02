@@ -1,3 +1,7 @@
+/** Notes that show a pin on the canvas and hold their letter: waiting on the agent or on the user. */
+export function isVisibleNote(note) {
+    return note.status === 'open' || note.status === 'answered';
+}
 /** Convert a 0-based index to spreadsheet-style letters: 0 -> "A", 25 -> "Z", 26 -> "AA". */
 export function indexToLetter(index) {
     let n = Math.max(0, Math.floor(index));
@@ -8,9 +12,9 @@ export function indexToLetter(index) {
     } while (n >= 0);
     return out;
 }
-/** Pick the next unused letter among open notes on a page (starts at "A"). */
-export function nextNoteLetter(openNotesOnPage) {
-    const used = new Set(openNotesOnPage.map((n) => n.letter));
+/** Pick the next letter not used by a visible note among `notesOnPage` (starts at "A"). */
+export function nextNoteLetter(notesOnPage) {
+    const used = new Set(notesOnPage.filter(isVisibleNote).map((n) => n.letter));
     let idx = 0;
     while (used.has(indexToLetter(idx))) {
         idx += 1;
@@ -162,12 +166,32 @@ export function inspectMockupElement(options) {
     return null;
 }
 const LOCAL_STATE_KEY = 'mockup-canvas:state';
-function normalizeState(raw) {
+function isNoteReply(raw) {
+    if (!raw || typeof raw !== 'object')
+        return false;
+    const rec = raw;
+    return ((rec.author === 'agent' || rec.author === 'user') &&
+        typeof rec.text === 'string' &&
+        typeof rec.createdAt === 'string');
+}
+/** Keep a note as stored, dropping only malformed reply entries (and `replies` when not a list). */
+function normalizeNote(note) {
+    if (note.replies === undefined)
+        return note;
+    const { replies, ...rest } = note;
+    return Array.isArray(replies) ? { ...rest, replies: replies.filter(isNoteReply) } : rest;
+}
+/** Coerce any parsed JSON into a state snapshot (shared by the browser store and the dev server). */
+export function normalizeState(raw) {
     if (!raw || typeof raw !== 'object') {
         return { notes: [], changedMockups: [] };
     }
     const rec = raw;
-    const notes = Array.isArray(rec.notes) ? rec.notes : [];
+    const notes = Array.isArray(rec.notes)
+        ? rec.notes
+            .filter((n) => Boolean(n) && typeof n === 'object')
+            .map(normalizeNote)
+        : [];
     const changedMockups = Array.isArray(rec.changedMockups)
         ? rec.changedMockups.filter((v) => typeof v === 'string')
         : [];

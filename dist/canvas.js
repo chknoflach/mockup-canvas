@@ -1,5 +1,6 @@
 import { computePageLayout, findSpatialNeighbor, } from './layout.js';
-import { createStateStore, inspectMockupElement, nextNoteLetter } from './notes.js';
+import { clampDraggedPosition, computePopoverPosition, createNotePopover, } from './note-popover.js';
+import { createStateStore, inspectMockupElement, isVisibleNote, nextNoteLetter } from './notes.js';
 import { buildDeepLink, parseDeepLink, readStoredScale, resolveTarget, writeStoredScale, } from './url.js';
 import { clampScale, computeFillMockup, computeFitMockup, computeFitViewport, computeNavigateToMockup, computePanToTarget, interpolateViewport, panBy, zoomAtPoint, } from './viewport.js';
 const RECENTER_ICON_SVG = `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -13,10 +14,6 @@ const NOTE_ICON_SVG = `<svg width="16" height="16" viewBox="0 0 16 16" fill="non
   <path d="M3.5 2.5h9a1 1 0 0 1 1 1v7L10 13.5H3.5a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1Z" />
   <path d="M10 13.5V10h3.5" />
   <path d="M5.5 6h5M5.5 8.5h3" />
-</svg>`;
-const ENTER_ICON_SVG = `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-  <path d="M13 3.5v4a2 2 0 0 1-2 2H3.5" />
-  <path d="M6.5 6.5 3.5 9.5l3 3" />
 </svg>`;
 const CHEVRON_ICON_SVG = `<svg class="mc-dropdown-chevron" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
   <path d="M3 4.5 6 7.5 9 4.5" />
@@ -244,29 +241,20 @@ export function mountMockupCanvas(container, config) {
     toolsGroup.append(noteModeBtn, recenterBtn);
     controls.append(changedGroup, toolsGroup);
     root.appendChild(controls);
-    // Floating screen-space note input (just the input + bottom-right enter icon)
-    const popoverEl = document.createElement('div');
-    popoverEl.className = 'mc-note-popover';
-    popoverEl.dataset.mcInteractive = 'true';
-    popoverEl.hidden = true;
-    const popoverTextarea = document.createElement('textarea');
-    popoverTextarea.className = 'mc-note-input';
-    popoverTextarea.placeholder = 'Note (optional)…';
-    popoverTextarea.rows = 3;
-    const popoverDeleteBtn = document.createElement('button');
-    popoverDeleteBtn.type = 'button';
-    popoverDeleteBtn.className = 'mc-note-delete';
-    popoverDeleteBtn.setAttribute('aria-label', 'Remove note');
-    popoverDeleteBtn.title = 'Remove note';
-    popoverDeleteBtn.textContent = '×';
-    const popoverSubmitBtn = document.createElement('button');
-    popoverSubmitBtn.type = 'button';
-    popoverSubmitBtn.className = 'mc-note-submit';
-    popoverSubmitBtn.setAttribute('aria-label', 'Save note');
-    popoverSubmitBtn.title = 'Save note (Enter)';
-    popoverSubmitBtn.innerHTML = ENTER_ICON_SVG;
-    popoverEl.append(popoverTextarea, popoverDeleteBtn, popoverSubmitBtn);
-    root.appendChild(popoverEl);
+    // Floating screen-space note popover (bare input or reply thread)
+    const popover = createNotePopover({
+        onSave: (text) => submitNote(text),
+        onDelete: () => deleteActiveNote(),
+        onResolve: () => resolveActiveNote(),
+        onReply: (text) => replyToActiveNote(text),
+        onClose: () => closePopover(),
+        onDrag: (pos) => {
+            if (activePopover)
+                activePopover.draggedPos = pos;
+        },
+        getViewportSize: () => getSize(),
+    });
+    root.appendChild(popover.el);
     shell.appendChild(root);
     container.replaceChildren(shell);
     // Internal state
@@ -329,24 +317,34 @@ export function mountMockupCanvas(container, config) {
         };
         store.mutate(updater).then(settle, () => settle(null));
     }
+    /** Keep the popover where the user dragged it, else beside the targeted element. */
     function positionPopover() {
         if (!activePopover || !activeLayout)
             return;
         const pos = activeLayout.byId.get(activePopover.mockupId);
         if (!pos)
             return;
-        const { width, height } = getSize();
-        const pinScreenX = viewport.tx + (pos.frameRect.x + activePopover.x) * viewport.scale;
-        const pinScreenY = viewport.ty + (pos.frameRect.y + activePopover.y) * viewport.scale;
-        const popW = 280;
-        const popH = 140;
-        let left = pinScreenX + 18;
-        if (left + popW > width - 16) {
-            left = Math.max(16, pinScreenX - popW - 18);
+        const size = getSize();
+        const popSize = popover.size();
+        if (activePopover.draggedPos) {
+            popover.place(clampDraggedPosition(activePopover.draggedPos, popSize, size));
+            return;
         }
-        const top = Math.max(60, Math.min(height - popH - 16, pinScreenY - 20));
-        popoverEl.style.left = `${Math.round(left)}px`;
-        popoverEl.style.top = `${Math.round(top)}px`;
+        const { tx, ty, scale } = viewport;
+        const frameX = pos.frameRect.x;
+        const frameY = pos.frameRect.y;
+        const el = activePopover.element.rect;
+        popover.place(computePopoverPosition({
+            elementRect: {
+                x: tx + (frameX + el.x) * scale,
+                y: ty + (frameY + el.y) * scale,
+                width: el.width * scale,
+                height: el.height * scale,
+            },
+            pin: { x: tx + (frameX + activePopover.x) * scale, y: ty + (frameY + activePopover.y) * scale },
+            popover: popSize,
+            viewport: size,
+        }));
     }
     /** Write the current viewport to the DOM: world transform, grid offset, popover position. */
     function flushViewport() {
@@ -448,28 +446,45 @@ export function mountMockupCanvas(container, config) {
     }
     function closePopover() {
         activePopover = null;
-        popoverEl.hidden = true;
+        popover.hide();
         renderNotePins();
     }
-    function openPopover(pop, initialText) {
+    /** Open the popover for a new pin (`note` null) or an existing note; threads once it has replies. */
+    function openPopover(pop, note) {
         activePopover = pop;
-        popoverTextarea.value = initialText;
-        popoverDeleteBtn.hidden = pop.isNew;
-        popoverEl.hidden = false;
+        if (note?.replies?.length)
+            popover.showThread(note);
+        else
+            popover.showBare(note?.text ?? '', !pop.isNew);
         renderNotePins();
         positionPopover();
-        popoverTextarea.focus({ preventScroll: true });
-        popoverTextarea.setSelectionRange(initialText.length, initialText.length);
-        queueMicrotask(() => {
-            if (activePopover === pop && !popoverEl.hidden) {
-                popoverTextarea.focus({ preventScroll: true });
-            }
-        });
     }
-    function submitPopover() {
+    /** Apply `change` to the active note against the latest state, then close the popover. */
+    function updateActiveNote(change) {
+        const noteId = activePopover?.noteId;
+        if (noteId) {
+            commitState((state) => ({
+                ...state,
+                notes: state.notes.map((n) => (n.id === noteId ? change(n) : n)),
+            }));
+        }
+        closePopover();
+    }
+    function resolveActiveNote() {
+        const resolvedAt = new Date().toISOString();
+        updateActiveNote((n) => ({ ...n, status: 'resolved', resolvedAt }));
+    }
+    function replyToActiveNote(text) {
+        const reply = { author: 'user', text, createdAt: new Date().toISOString() };
+        updateActiveNote(({ resolvedAt: _resolvedAt, ...n }) => ({
+            ...n,
+            status: 'open',
+            replies: [...(n.replies ?? []), reply],
+        }));
+    }
+    function submitNote(text) {
         if (!activePopover)
             return;
-        const text = popoverTextarea.value.trim();
         const editedId = activePopover.noteId;
         if (activePopover.isNew) {
             const created = {
@@ -488,18 +503,16 @@ export function mountMockupCanvas(container, config) {
             commitState((state) => {
                 if (state.notes.some((n) => n.id === created.id))
                     return state;
-                const openOnPage = state.notes.filter((n) => n.pageId === created.pageId && n.status === 'open');
-                const letter = openOnPage.some((n) => n.letter === created.letter)
-                    ? nextNoteLetter(openOnPage)
+                const visibleOnPage = state.notes.filter((n) => n.pageId === created.pageId && isVisibleNote(n));
+                const letter = visibleOnPage.some((n) => n.letter === created.letter)
+                    ? nextNoteLetter(visibleOnPage)
                     : created.letter;
                 return { ...state, notes: [...state.notes, { ...created, letter }] };
             });
         }
         else if (editedId) {
-            commitState((state) => ({
-                ...state,
-                notes: state.notes.map((n) => (n.id === editedId ? { ...n, text } : n)),
-            }));
+            updateActiveNote((n) => ({ ...n, text }));
+            return;
         }
         closePopover();
     }
@@ -512,20 +525,6 @@ export function mountMockupCanvas(container, config) {
         commitState((state) => ({ ...state, notes: state.notes.filter((n) => n.id !== deletedId) }));
         closePopover();
     }
-    popoverSubmitBtn.addEventListener('click', submitPopover);
-    popoverDeleteBtn.addEventListener('click', deleteActiveNote);
-    popoverTextarea.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' && !e.shiftKey) {
-            e.preventDefault();
-            e.stopPropagation();
-            submitPopover();
-        }
-        else if (e.key === 'Escape') {
-            e.preventDefault();
-            e.stopPropagation();
-            closePopover();
-        }
-    });
     function setNoteMode(enabled) {
         noteMode = enabled;
         root.dataset.mcNoteMode = enabled ? 'true' : 'false';
@@ -797,10 +796,10 @@ export function mountMockupCanvas(container, config) {
     function renderNotePins() {
         if (!activePage)
             return;
-        const openOnPage = notes.filter((n) => n.pageId === activePage.id && n.status === 'open');
+        const visibleOnPage = notes.filter((n) => n.pageId === activePage.id && isVisibleNote(n));
         for (const [mockupId, entry] of mockupElements) {
             entry.pinsLayer.replaceChildren();
-            const mockupNotes = openOnPage.filter((n) => n.mockupId === mockupId);
+            const mockupNotes = visibleOnPage.filter((n) => n.mockupId === mockupId);
             for (const note of mockupNotes) {
                 const pin = document.createElement('button');
                 pin.type = 'button';
@@ -808,8 +807,10 @@ export function mountMockupCanvas(container, config) {
                 pin.dataset.mcInteractive = 'true';
                 pin.dataset.mcNoteId = note.id;
                 pin.dataset.mcNoteLetter = note.letter;
+                pin.dataset.mcNoteStatus = note.status;
                 pin.textContent = note.letter;
-                pin.title = note.text ? `${note.letter}: ${note.text}` : `${note.letter}: ${note.element.selector}`;
+                const lastReply = note.replies?.[note.replies.length - 1];
+                pin.title = `${note.letter}: ${lastReply?.text || note.text || note.element.selector}`;
                 pin.style.left = `${note.x}px`;
                 pin.style.top = `${note.y}px`;
                 pin.addEventListener('click', (e) => {
@@ -824,7 +825,8 @@ export function mountMockupCanvas(container, config) {
                         x: note.x,
                         y: note.y,
                         element: note.element,
-                    }, note.text);
+                        draggedPos: null,
+                    }, note);
                 });
                 entry.pinsLayer.appendChild(pin);
             }
@@ -1201,8 +1203,7 @@ export function mountMockupCanvas(container, config) {
                     selector: `[data-mc-mockup-id="${mockupId}"]`,
                     rect: { x: Math.max(0, localX - 16), y: Math.max(0, localY - 16), width: 32, height: 32 },
                 };
-                const openOnPage = notes.filter((n) => n.pageId === activePage.id && n.status === 'open');
-                const letter = nextNoteLetter(openOnPage);
+                const letter = nextNoteLetter(notes.filter((n) => n.pageId === activePage.id));
                 clearHoverOutline();
                 openPopover({
                     noteId: null,
@@ -1214,7 +1215,8 @@ export function mountMockupCanvas(container, config) {
                     x: localX,
                     y: localY,
                     element,
-                }, '');
+                    draggedPos: null,
+                }, null);
                 return;
             }
         }
@@ -1239,7 +1241,7 @@ export function mountMockupCanvas(container, config) {
             applyViewport(panBy(viewport, dx, dy));
             return;
         }
-        if (!noteMode || !popoverEl.hidden) {
+        if (!noteMode || popover.isOpen()) {
             clearHoverOutline();
             return;
         }
@@ -1329,7 +1331,7 @@ export function mountMockupCanvas(container, config) {
         }
         shiftTapCandidate = false;
         if (e.key === 'Escape') {
-            if (!popoverEl.hidden) {
+            if (popover.isOpen()) {
                 closePopover();
                 return;
             }
@@ -1471,9 +1473,9 @@ export function mountMockupCanvas(container, config) {
         if (!changedMenu.hidden && e.target instanceof Node && !changedGroup.contains(e.target)) {
             setChangedMenuOpen(false);
         }
-        if (!popoverEl.hidden &&
+        if (popover.isOpen() &&
             e.target instanceof Node &&
-            !popoverEl.contains(e.target) &&
+            !popover.el.contains(e.target) &&
             !(e.target instanceof Element && e.target.closest('.mc-note-pin'))) {
             closePopover();
         }
