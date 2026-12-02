@@ -35,7 +35,6 @@
   font-family: var(--mc-font-sans);
   box-sizing: border-box;
   container-type: inline-size;
-  container-name: mc-shell;
 }
 
 .mc-shell *,
@@ -88,26 +87,6 @@
   --mc-changed-bg: #3b82f6;
   --mc-changed-fg: #ffffff;
   --mc-frame-bg: #16161a;
-}
-
-/* Desktop left scrolling side-panel for pages */
-.mc-sidebar {
-  width: 220px;
-  flex-shrink: 0;
-  height: 100%;
-  display: flex;
-  flex-direction: column;
-  background: var(--mc-surface);
-  border-right: 1px solid var(--mc-border);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding: 12px 8px;
-}
-
-.mc-sidebar-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
 }
 
 .mc-page-item {
@@ -202,9 +181,9 @@
   cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cpath d='M16.5 3h4.5v4.5' fill='none' stroke='%23ffffff' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M16.5 3h4.5v4.5M21 3l-4.5 4.5' fill='none' stroke='%2318181b' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M3 9a1.5 1.5 0 0 1 1.5-1.5h9A1.5 1.5 0 0 1 15 9v8.5L11.5 21H4.5A1.5 1.5 0 0 1 3 19.5V9Z' fill='%23ffffff' stroke='%2318181b' stroke-width='1.5' stroke-linejoin='round'/%3E%3Cpath d='M11.5 21v-3.5H15M6 12h6M6 15h4' fill='none' stroke='%2318181b' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") 21 3, crosshair;
 }
 
-/* Responsive floating dropdown top-left (shown below 900px) */
+/* Floating page dropdown top-left */
 .mc-dropdown {
-  display: none;
+  display: block;
   position: absolute;
   top: 16px;
   left: 16px;
@@ -251,7 +230,7 @@
   top: calc(100% + 6px);
   left: 0;
   min-width: 220px;
-  max-width: min(300px, calc(100vw - 32px));
+  max-width: min(300px, calc(100cqw - 32px));
   max-height: min(360px, 60vh);
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -268,31 +247,7 @@
   display: none;
 }
 
-@container mc-shell (max-width: 899px) {
-  .mc-sidebar {
-    display: none;
-  }
-
-  .mc-dropdown {
-    display: block;
-  }
-}
-
-/* Fallback for environments without container query support */
-@supports not (container-type: inline-size) {
-  @media (max-width: 899px) {
-    .mc-sidebar {
-      display: none;
-    }
-
-    .mc-dropdown {
-      display: block;
-    }
-  }
-}
-
 /* Page navigation stays mounted; hidden while the canvas has no pages */
-.mc-sidebar[hidden],
 .mc-dropdown[hidden] {
   display: none;
 }

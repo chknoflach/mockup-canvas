@@ -53,14 +53,7 @@ export function mountMockupCanvas(container, config) {
     const world = document.createElement('div');
     world.className = 'mc-world';
     root.appendChild(world);
-    // Desktop left scrolling side-panel
-    const sidebar = document.createElement('aside');
-    sidebar.className = 'mc-sidebar';
-    sidebar.setAttribute('aria-label', 'Canvas pages');
-    const sidebarList = document.createElement('nav');
-    sidebarList.className = 'mc-sidebar-list';
-    sidebar.appendChild(sidebarList);
-    // Responsive top-left floating dropdown
+    // Top-left floating page dropdown
     const dropdown = document.createElement('div');
     dropdown.className = 'mc-dropdown';
     dropdown.dataset.mcInteractive = 'true';
@@ -82,19 +75,18 @@ export function mountMockupCanvas(container, config) {
     let highlightedPageIndex = 0;
     function syncPageHighlight(open) {
         pages.forEach((page, idx) => {
-            const entries = pageButtons.get(page.id);
-            if (!entries)
+            const entry = pageButtons.get(page.id);
+            if (!entry)
                 return;
-            for (const { btn } of entries) {
-                if (open && idx === highlightedPageIndex) {
-                    btn.dataset.mcHighlighted = 'true';
-                    if (typeof btn.scrollIntoView === 'function') {
-                        btn.scrollIntoView({ block: 'nearest' });
-                    }
+            const { btn } = entry;
+            if (open && idx === highlightedPageIndex) {
+                btn.dataset.mcHighlighted = 'true';
+                if (typeof btn.scrollIntoView === 'function') {
+                    btn.scrollIntoView({ block: 'nearest' });
                 }
-                else {
-                    delete btn.dataset.mcHighlighted;
-                }
+            }
+            else {
+                delete btn.dataset.mcHighlighted;
             }
         });
     }
@@ -105,7 +97,6 @@ export function mountMockupCanvas(container, config) {
         }
         dropdownMenu.hidden = !open;
         dropdownTrigger.setAttribute('aria-expanded', String(open));
-        sidebar.dataset.mcPageNav = open ? 'true' : 'false';
         syncPageHighlight(open);
     }
     function movePageHighlight(delta) {
@@ -128,45 +119,36 @@ export function mountMockupCanvas(container, config) {
     const pageButtons = new Map();
     function renderPageButtons() {
         pageButtons.clear();
-        sidebarList.replaceChildren();
         dropdownMenu.replaceChildren();
-        sidebar.hidden = pages.length === 0;
         dropdown.hidden = pages.length === 0;
         pages.forEach((page, pageIdx) => {
-            const createPageButton = (source) => {
-                const btn = document.createElement('button');
-                btn.type = 'button';
-                btn.className = 'mc-page-item';
-                btn.dataset.mcPageId = page.id;
-                btn.dataset.mcPageSource = source;
-                if (source === 'dropdown') {
-                    btn.setAttribute('role', 'option');
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'mc-page-item';
+            btn.dataset.mcPageId = page.id;
+            btn.setAttribute('role', 'option');
+            const label = document.createElement('span');
+            label.className = 'mc-page-item-label';
+            label.textContent = page.title;
+            const dot = document.createElement('span');
+            dot.className = 'mc-page-changed-dot';
+            dot.setAttribute('aria-hidden', 'true');
+            dot.hidden = true;
+            btn.append(label, dot);
+            const highlightPage = () => {
+                if (!dropdownMenu.hidden) {
+                    highlightedPageIndex = pageIdx;
+                    syncPageHighlight(true);
                 }
-                const label = document.createElement('span');
-                label.className = 'mc-page-item-label';
-                label.textContent = page.title;
-                const dot = document.createElement('span');
-                dot.className = 'mc-page-changed-dot';
-                dot.setAttribute('aria-hidden', 'true');
-                dot.hidden = true;
-                btn.append(label, dot);
-                btn.addEventListener('pointerenter', () => {
-                    if (!dropdownMenu.hidden) {
-                        highlightedPageIndex = pageIdx;
-                        syncPageHighlight(true);
-                    }
-                });
-                btn.addEventListener('click', () => {
-                    setDropdownOpen(false);
-                    goTo({ pageId: page.id, animate: false });
-                });
-                return { btn, dot };
             };
-            const sideItem = createPageButton('sidebar');
-            const dropItem = createPageButton('dropdown');
-            sidebarList.appendChild(sideItem.btn);
-            dropdownMenu.appendChild(dropItem.btn);
-            pageButtons.set(page.id, [sideItem, dropItem]);
+            btn.addEventListener('pointerenter', highlightPage);
+            btn.addEventListener('focus', highlightPage);
+            btn.addEventListener('click', () => {
+                setDropdownOpen(false);
+                goTo({ pageId: page.id, animate: false });
+            });
+            dropdownMenu.appendChild(btn);
+            pageButtons.set(page.id, { btn, dot });
         });
         if (!dropdownMenu.hidden) {
             highlightedPageIndex = Math.min(highlightedPageIndex, Math.max(0, pages.length - 1));
@@ -174,7 +156,6 @@ export function mountMockupCanvas(container, config) {
         }
     }
     renderPageButtons();
-    shell.appendChild(sidebar);
     root.appendChild(dropdown);
     // Top-right meta controls: changed-screens 3-segment stepper + Note/Recenter pair
     const controls = document.createElement('div');
@@ -617,12 +598,9 @@ export function mountMockupCanvas(container, config) {
     function renderPageChangeDots() {
         for (const page of pages) {
             const hasChanges = pageHasChanges(page);
-            const entries = pageButtons.get(page.id);
-            if (!entries)
-                continue;
-            for (const { dot } of entries) {
-                dot.hidden = !hasChanges;
-            }
+            const entry = pageButtons.get(page.id);
+            if (entry)
+                entry.dot.hidden = !hasChanges;
         }
     }
     function renderChangedControls() {
@@ -888,21 +866,13 @@ export function mountMockupCanvas(container, config) {
     }
     function syncActivePageButtons() {
         dropdownLabel.textContent = activePage?.title ?? '';
-        for (const [id, entries] of pageButtons) {
-            for (const { btn } of entries) {
-                if (id === activePage?.id) {
-                    btn.setAttribute('aria-current', 'page');
-                    if (btn.getAttribute('role') === 'option') {
-                        btn.setAttribute('aria-selected', 'true');
-                    }
-                }
-                else {
-                    btn.removeAttribute('aria-current');
-                    if (btn.getAttribute('role') === 'option') {
-                        btn.setAttribute('aria-selected', 'false');
-                    }
-                }
-            }
+        for (const [id, { btn }] of pageButtons) {
+            const active = id === activePage?.id;
+            if (active)
+                btn.setAttribute('aria-current', 'page');
+            else
+                btn.removeAttribute('aria-current');
+            btn.setAttribute('aria-selected', String(active));
         }
     }
     /** Build one mockup card (header, toggle, frame, content). Position, size and src come from updateMockupCard. */
