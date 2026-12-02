@@ -1,5 +1,5 @@
 import { defineConfig } from 'vite'
-import { mockupCanvasPlugin } from './src/server'
+import { mockupCanvasPlugin } from './src/server.ts'
 
 export default defineConfig({
   root: 'demo',

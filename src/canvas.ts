@@ -222,7 +222,7 @@ export function mountMockupCanvas(
 
   dropdownTrigger.addEventListener('click', (e) => {
     e.stopPropagation()
-    setDropdownOpen(dropdownMenu.hidden)
+    setDropdownOpen(dropdownMenu.hidden !== false)
   })
 
   const pageButtons = new Map<string, Array<{ btn: HTMLButtonElement; dot: HTMLSpanElement }>>()
@@ -931,7 +931,7 @@ export function mountMockupCanvas(
   nextChangedBtn.addEventListener('click', () => stepChanged(1))
   listChangedBtn.addEventListener('click', (e) => {
     e.stopPropagation()
-    const nextOpen = changedMenu.hidden
+    const nextOpen = changedMenu.hidden !== false
     if (nextOpen && !changesMode) {
       setChangesMode(true)
     }
@@ -1566,7 +1566,7 @@ export function mountMockupCanvas(
       if (e.code === 'Space' && !e.repeat && pages.length > 0) {
         e.preventDefault()
         setChangedMenuOpen(false)
-        setDropdownOpen(dropdownMenu.hidden)
+        setDropdownOpen(dropdownMenu.hidden !== false)
         return
       }
 
