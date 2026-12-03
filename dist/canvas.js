@@ -875,6 +875,32 @@ export function mountMockupCanvas(container, config) {
             btn.setAttribute('aria-selected', String(active));
         }
     }
+    /** Build a fresh iframe node; `loading="lazy"` is set before `src` so off-screen boards defer load. */
+    function createIframe(mode) {
+        const iframe = document.createElement('iframe');
+        iframe.className = 'mc-frame-content';
+        iframe.setAttribute('loading', 'lazy');
+        iframe.tabIndex = mode === 'active' ? 0 : -1;
+        return iframe;
+    }
+    /**
+     * Swap a mounted card's iframe for a fresh node pointing at `src`.
+     * Detaching the old node immediately tears down its browsing context and dev HMR socket so an
+     * in-flight `location.reload()` from the previous page can never hijack the new navigation back
+     * to a removed URL.
+     */
+    function swapIframe(entry, src) {
+        const prev = entry.iframe;
+        if (!prev)
+            return;
+        const next = createIframe(prev.tabIndex === 0 ? 'active' : 'static');
+        next.width = prev.width;
+        next.height = prev.height;
+        next.title = prev.title;
+        next.src = src;
+        prev.replaceWith(next);
+        entry.iframe = next;
+    }
     /** Build one mockup card (header, toggle, frame, content). Position, size and src come from updateMockupCard. */
     function createMockupCard(pageId, item) {
         const mode = mockupModes.get(item.id) ?? 'static';
@@ -940,11 +966,7 @@ export function mountMockupCanvas(container, config) {
             frame.appendChild(contentHost);
         }
         else if (item.src) {
-            iframe = document.createElement('iframe');
-            iframe.className = 'mc-frame-content';
-            // Off-screen boards load only once panned near; must be set before src (in updateMockupCard).
-            iframe.setAttribute('loading', 'lazy');
-            iframe.tabIndex = mode === 'active' ? 0 : -1;
+            iframe = createIframe(mode);
             frame.appendChild(iframe);
         }
         const shield = document.createElement('div');
@@ -976,7 +998,7 @@ export function mountMockupCanvas(container, config) {
             title: item.title,
         };
     }
-    /** Apply an item's position, size, title and src to its card; an iframe reloads only when src changed. */
+    /** Apply an item's position, size, title and src to its card; replaces the iframe only when src changed. */
     function updateMockupCard(pageId, entry, pos) {
         const { item, rect } = pos;
         entry.el.style.left = `${rect.x}px`;
@@ -994,7 +1016,12 @@ export function mountMockupCanvas(container, config) {
             entry.iframe.title = `${item.id} ${item.title}`;
             // Compare against what is mounted, not the previous page object (callers may mutate it in place).
             if (item.src && item.src !== entry.baseSrc) {
-                entry.iframe.src = item.src;
+                if (entry.baseSrc === undefined) {
+                    entry.iframe.src = item.src;
+                }
+                else {
+                    swapIframe(entry, item.src);
+                }
                 entry.baseSrc = item.src;
             }
         }
@@ -1579,7 +1606,7 @@ export function mountMockupCanvas(container, config) {
         for (const [id, entry] of mockupElements) {
             if (!entry.iframe || (only && !only.has(id)))
                 continue;
-            entry.iframe.src = withReloadToken(entry.iframe.getAttribute('src') ?? '', reloadCounter);
+            swapIframe(entry, withReloadToken(entry.baseSrc ?? entry.iframe.getAttribute('src') ?? '', reloadCounter));
         }
     }
     mountInitialPage();

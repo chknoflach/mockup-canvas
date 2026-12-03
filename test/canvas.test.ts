@@ -568,12 +568,13 @@ describe('mountMockupCanvas', () => {
     handle.destroy()
   })
 
-  it('setPages() patches iframe src and changed markers in place without resetting the viewport', () => {
+  it('setPages() swaps only changed-src iframes in place without resetting the viewport', () => {
     const container = document.getElementById('root')!
     const handle = mountMockupCanvas(container, { pages: PAGES, stateEndpoint: false })
     const rootEl = container.querySelector('.mc-root')!
     rootEl.dispatchEvent(new WheelEvent('wheel', { deltaX: 120, deltaY: 80, cancelable: true }))
     const vp = handle.getViewport()
+    handle.setMockupMode('A.1', 'active')
     handle.setMockupMode('A.2', 'active')
 
     const iframeOf = (id: string) =>
@@ -587,11 +588,16 @@ describe('mountMockupCanvas', () => {
     next.push({ id: 'refunds', title: 'Refunds', groups: [] })
     handle.setPages(next)
 
-    expect(iframeOf('A.1')).toBe(a1)
+    const a1Next = iframeOf('A.1')
+    expect(a1Next).not.toBe(a1)
+    expect(a1!.isConnected).toBe(false)
+    expect(a1Next.getAttribute('loading')).toBe('lazy')
+    expect(a1Next.tabIndex).toBe(0)
+    expect(a1Next.nextElementSibling?.className).toBe('mc-static-shield')
     expect(iframeOf('A.2')).toBe(a2)
     expect(iframeOf('B.1')).toBe(b1)
     expect(container.querySelector('[data-mc-mockup-id="A.1"]')).toBe(a1Card)
-    expect(a1!.getAttribute('src')).toBe('?state=order-default&v=2')
+    expect(a1Next.getAttribute('src')).toBe('?state=order-default&v=2')
     expect(a2!.getAttribute('src')).toBe('?state=order-mobile')
     expect(handle.getViewport()).toEqual(vp)
     expect(
@@ -602,11 +608,11 @@ describe('mountMockupCanvas', () => {
       container.querySelector('.mc-dropdown-menu [data-mc-page-id="checkout"]')!.getAttribute('aria-current'),
     ).toBe('page')
 
-    // Structural change (A.2 resized): cards are patched in place, viewport and static/active modes persist.
+    // Structural change (A.2 resized): cards and unchanged-src iframes stay put; viewport and modes persist.
     const resized = structuredClone(next)
     resized[0]!.groups[0]!.items[1]!.height = 700
     handle.setPages(resized)
-    expect(iframeOf('A.1')).toBe(a1)
+    expect(iframeOf('A.1')).toBe(a1Next)
     expect(iframeOf('A.2')).toBe(a2)
     expect(container.querySelector('[data-mc-mockup-id="A.2"] .mc-frame')!.getAttribute('style')).toContain(
       'height: 700px',
@@ -623,7 +629,7 @@ describe('mountMockupCanvas', () => {
     handle.destroy()
   })
 
-  it('setPages() reloads iframes from pages mutated in place and re-renders on new render functions', () => {
+  it('setPages() swaps iframes from pages mutated in place and re-renders on new render functions', () => {
     const pages = structuredClone(PAGES)
     let renders = 0
     const firstRender = (host: HTMLElement) => {
@@ -640,14 +646,18 @@ describe('mountMockupCanvas', () => {
     // Caller mutates its own page object in place and hands the same array back.
     pages[0]!.groups[0]!.items[0]!.src = '?state=order-default&v=3'
     handle.setPages(pages)
-    expect(iframeOf('A.1')).toBe(a1)
-    expect(a1.getAttribute('src')).toBe('?state=order-default&v=3')
+    const a1Updated = iframeOf('A.1')
+    expect(a1Updated).not.toBe(a1)
+    expect(a1Updated.getAttribute('src')).toBe('?state=order-default&v=3')
 
-    // Same src again: no reload (the attribute keeps any reload token).
+    // Same src again: no reload (the swapped reload iframe keeps its reload token).
     handle.reloadMockups(['A.1'])
-    const reloaded = a1.getAttribute('src')
+    const a1Reloaded = iframeOf('A.1')
+    expect(a1Reloaded).not.toBe(a1Updated)
+    const reloaded = a1Reloaded.getAttribute('src')
     handle.setPages(pages)
-    expect(a1.getAttribute('src')).toBe(reloaded)
+    expect(iframeOf('A.1')).toBe(a1Reloaded)
+    expect(a1Reloaded.getAttribute('src')).toBe(reloaded)
 
     handle.goTo({ pageId: 'passkeys', animate: false })
     const rendered = () => container.querySelector('[data-mc-mockup-id="C.2"] .mc-frame-content')!.textContent
@@ -847,12 +857,13 @@ describe('mountMockupCanvas', () => {
     expect(card('B.1')).toBe(b1Card)
     expect(card('B.2')).toBe(b2Card)
     expect(iframeOf('A.1')).toBe(a1)
-    expect(iframeOf('B.1')).toBe(b1)
+    expect(iframeOf('B.1')).not.toBe(b1)
+    expect(b1!.isConnected).toBe(false)
     expect(card('A.2')).toBeNull()
     expect(cleanups).toBe(0)
     expect(srcSets.get(a1!)).toBeUndefined()
-    expect(srcSets.get(b1!)).toBe(1)
-    expect(b1!.getAttribute('src')).toBe('?state=card-form&v=2')
+    expect(srcSets.get(b1!)).toBeUndefined()
+    expect(iframeOf('B.1')!.getAttribute('src')).toBe('?state=card-form&v=2')
 
     expect(card('A.1')!.querySelector('.mc-mockup-title')!.textContent).toBe('Default (wide)')
     expect(a1!.title).toBe('A.1 Default (wide)')
