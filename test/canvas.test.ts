@@ -1149,6 +1149,230 @@ describe('mountMockupCanvas', () => {
     })
   })
 
+  describe('screen docs', () => {
+    const rectAt = (left: number, top: number, width: number, height: number): DOMRect =>
+      ({ left, top, width, height, x: left, y: top, right: left + width, bottom: top + height, toJSON: () => ({}) }) as DOMRect
+
+    const docsPages = (): CanvasPage[] => {
+      const pages = structuredClone(PAGES)
+      pages[0]!.groups[0]!.items[0]!.docs = [
+        { text: '  Entry point after the offer email.  ' },
+        { text: 'Seat stepper.', target: '[data-step]' },
+        { text: '   ' },
+        { text: 'Broken selector stays harmless.', target: '[[bad' },
+      ]
+      return pages
+    }
+
+    const docsOf = (container: HTMLElement, id: string) =>
+      container.querySelector<HTMLElement>(`[data-mc-mockup-id="${id}"] .mc-docs`)!
+
+    it('attaches docs to the frame, toggles with the button and "d" without reflow, and hides off-page', () => {
+      const container = document.getElementById('root')!
+      const handle = mountMockupCanvas(container, { pages: docsPages(), stateEndpoint: false })
+      const docsBtn = container.querySelector<HTMLButtonElement>('.mc-docs-toggle')!
+      const card = container.querySelector<HTMLElement>('[data-mc-mockup-id="A.1"]')!
+      const panel = docsOf(container, 'A.1')
+
+      expect(docsBtn.parentElement!.firstElementChild).toBe(docsBtn)
+      expect(docsBtn.hidden).toBe(false)
+      expect(docsBtn.getAttribute('aria-pressed')).toBe('true')
+      expect(handle.isDocsVisible()).toBe(true)
+      expect(panel.hidden).toBe(false)
+      expect(panel.parentElement).toBe(card)
+      expect(card.dataset.mcDocsOpen).toBe('true')
+      expect(panel.querySelector('.mc-mockup-id, .mc-mockup-title')).toBeNull()
+      const rows = Array.from(panel.querySelectorAll<HTMLElement>('.mc-doc-entry'))
+      expect(rows.map((r) => r.textContent)).toEqual([
+        'Entry point after the offer email.',
+        'Seat stepper.',
+        'Broken selector stays harmless.',
+      ])
+      expect(rows.map((r) => r.dataset.mcDocTarget)).toEqual([undefined, '[data-step]', '[[bad'])
+      // Mockups without docs get no panel and keep their rounded frame.
+      expect(docsOf(container, 'A.2').hidden).toBe(true)
+      expect(container.querySelector<HTMLElement>('[data-mc-mockup-id="A.2"]')!.dataset.mcDocsOpen).toBeUndefined()
+
+      const snapshot = () => ({
+        vp: handle.getViewport(),
+        cards: Array.from(container.querySelectorAll<HTMLElement>('.mc-mockup')).map((c) => c.getAttribute('style')),
+      })
+      const before = snapshot()
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'd' }))
+      expect(handle.isDocsVisible()).toBe(false)
+      expect(panel.hidden).toBe(true)
+      expect(card.dataset.mcDocsOpen).toBeUndefined()
+      expect(docsBtn.getAttribute('aria-pressed')).toBe('false')
+      expect(snapshot()).toEqual(before)
+
+      docsBtn.click()
+      expect(handle.isDocsVisible()).toBe(true)
+      expect(panel.hidden).toBe(false)
+      expect(snapshot()).toEqual(before)
+
+      // Page without docs: no toggle, and "d" is a no-op.
+      handle.goTo({ pageId: 'passkeys', animate: false })
+      expect(docsBtn.hidden).toBe(true)
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'd' }))
+      expect(handle.isDocsVisible()).toBe(true)
+
+      handle.destroy()
+    })
+
+    it('highlights all matches on entry hover and clears on leave, toggle off and page switch', () => {
+      const pages = docsPages()
+      pages[0]!.groups[1]!.items.push({
+        id: 'B.2',
+        title: 'Rendered',
+        width: 300,
+        height: 200,
+        render: (host) => {
+          host.innerHTML = '<button data-pay></button><button data-pay></button>'
+        },
+        docs: [{ text: 'Both pay buttons.', target: '[data-pay]' }, { text: 'Plain note.' }],
+      })
+      const container = document.getElementById('root')!
+      const handle = mountMockupCanvas(container, { pages, stateEndpoint: false })
+      const card = container.querySelector<HTMLElement>('[data-mc-mockup-id="B.2"]')!
+      const frame = card.querySelector<HTMLElement>('.mc-frame')!
+      frame.getBoundingClientRect = () => rectAt(0, 0, 300, 200)
+      const [p1, p2] = Array.from(card.querySelectorAll<HTMLElement>('[data-pay]'))
+      p1!.getBoundingClientRect = () => rectAt(10, 20, 50, 30)
+      p2!.getBoundingClientRect = () => rectAt(280, 180, 60, 40)
+
+      const [targeted, plain] = Array.from(card.querySelectorAll<HTMLElement>('.mc-doc-entry'))
+      expect(plain!.dataset.mcDocTarget).toBeUndefined()
+      plain!.dispatchEvent(new Event('pointerenter'))
+      expect(frame.querySelectorAll('.mc-doc-highlight').length).toBe(0)
+
+      // Scale 1 here: highlights are padded by 2px and clamped to the 300×200 frame.
+      handle.goTo({ pageId: 'checkout', animate: false })
+      const scale = handle.getViewport().scale
+      p1!.getBoundingClientRect = () => rectAt(10 * scale, 20 * scale, 50 * scale, 30 * scale)
+      p2!.getBoundingClientRect = () => rectAt(280 * scale, 180 * scale, 60 * scale, 40 * scale)
+      targeted!.dispatchEvent(new Event('pointerenter'))
+      const boxes = Array.from(frame.querySelectorAll<HTMLElement>('.mc-doc-highlight')).map((el) => ({
+        left: el.style.left,
+        top: el.style.top,
+        width: el.style.width,
+        height: el.style.height,
+      }))
+      expect(boxes).toEqual([
+        { left: '8px', top: '18px', width: '54px', height: '34px' },
+        { left: '278px', top: '178px', width: '22px', height: '22px' },
+      ])
+      targeted!.dispatchEvent(new Event('pointerleave'))
+      expect(frame.querySelectorAll('.mc-doc-highlight').length).toBe(0)
+
+      targeted!.dispatchEvent(new Event('pointerenter'))
+      expect(frame.querySelectorAll('.mc-doc-highlight').length).toBe(2)
+      handle.setDocsVisible(false)
+      expect(frame.querySelectorAll('.mc-doc-highlight').length).toBe(0)
+      handle.setDocsVisible(true)
+
+      // Invalid selector on A.1 highlights nothing and throws nothing.
+      const broken = docsOf(container, 'A.1').querySelectorAll<HTMLElement>('.mc-doc-entry')[2]!
+      expect(() => broken.dispatchEvent(new Event('pointerenter'))).not.toThrow()
+      expect(container.querySelectorAll('.mc-doc-highlight').length).toBe(0)
+
+      targeted!.dispatchEvent(new Event('pointerenter'))
+      expect(frame.querySelectorAll('.mc-doc-highlight').length).toBe(2)
+      handle.goTo({ pageId: 'passkeys', animate: false })
+      expect(container.querySelectorAll('.mc-doc-highlight').length).toBe(0)
+
+      handle.destroy()
+    })
+
+    it('highlights matches inside a same-origin iframe document', () => {
+      const container = document.getElementById('root')!
+      const handle = mountMockupCanvas(container, { pages: docsPages(), stateEndpoint: false })
+      const card = container.querySelector<HTMLElement>('[data-mc-mockup-id="A.1"]')!
+      // Stand in for the loaded same-origin mockup document.
+      const doc = document.implementation.createHTMLDocument('mockup')
+      Object.defineProperty(card.querySelector('iframe')!, 'contentDocument', { value: doc })
+      doc.body.innerHTML = '<button data-step></button>'
+      doc.querySelector<HTMLElement>('[data-step]')!.getBoundingClientRect = () => rectAt(100, 40, 30, 30)
+
+      card.querySelectorAll<HTMLElement>('.mc-doc-entry')[1]!.dispatchEvent(new Event('pointerenter'))
+      const hl = card.querySelector<HTMLElement>('.mc-frame .mc-doc-highlight')!
+      expect([hl.style.left, hl.style.top, hl.style.width, hl.style.height]).toEqual(['98px', '38px', '34px', '34px'])
+
+      handle.destroy()
+    })
+
+    it('keeps text selectable on pointerdown and only lets an overflowing list take the wheel', () => {
+      const container = document.getElementById('root')!
+      const handle = mountMockupCanvas(container, { pages: docsPages(), stateEndpoint: false })
+      const rootEl = container.querySelector<HTMLElement>('.mc-root')!
+      const list = docsOf(container, 'A.1').querySelector<HTMLElement>('.mc-docs-list')!
+      const entry = list.querySelector<HTMLElement>('.mc-doc-entry')!
+
+      entry.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }))
+      expect(rootEl.dataset.mcDragging).toBeUndefined()
+      rootEl.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }))
+      expect(rootEl.dataset.mcDragging).toBe('true')
+      rootEl.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, button: 0 }))
+
+      // Fits: the wheel pans the canvas.
+      const vp = handle.getViewport()
+      const pan = new WheelEvent('wheel', { deltaY: 40, bubbles: true, cancelable: true })
+      entry.dispatchEvent(pan)
+      expect(pan.defaultPrevented).toBe(true)
+      expect(handle.getViewport()).not.toEqual(vp)
+
+      // Overflows: native scroll, canvas stays put; Cmd/Ctrl still zooms the canvas.
+      Object.defineProperty(list, 'scrollHeight', { configurable: true, value: 900 })
+      Object.defineProperty(list, 'clientHeight', { configurable: true, value: 500 })
+      const vp2 = handle.getViewport()
+      const scroll = new WheelEvent('wheel', { deltaY: 40, bubbles: true, cancelable: true })
+      entry.dispatchEvent(scroll)
+      expect(scroll.defaultPrevented).toBe(false)
+      expect(handle.getViewport()).toEqual(vp2)
+      const zoom = new WheelEvent('wheel', { deltaY: 40, ctrlKey: true, bubbles: true, cancelable: true })
+      entry.dispatchEvent(zoom)
+      expect(zoom.defaultPrevented).toBe(true)
+      expect(handle.getViewport().scale).not.toBe(vp2.scale)
+
+      handle.destroy()
+    })
+
+    it('setPages() updates docs in place without reloading the iframe', () => {
+      const container = document.getElementById('root')!
+      const pages = docsPages()
+      const handle = mountMockupCanvas(container, { pages, stateEndpoint: false })
+      const iframe = container.querySelector('[data-mc-mockup-id="A.1"] iframe')
+      const src = iframe!.getAttribute('src')
+
+      pages[0]!.groups[0]!.items[0]!.docs = [{ text: 'Rewritten.' }]
+      handle.setPages(pages)
+      expect(container.querySelector('[data-mc-mockup-id="A.1"] iframe')).toBe(iframe)
+      expect(iframe!.getAttribute('src')).toBe(src)
+      expect(
+        Array.from(docsOf(container, 'A.1').querySelectorAll('.mc-doc-entry')).map((r) => r.textContent),
+      ).toEqual(['Rewritten.'])
+
+      // Docs added to another mockup appear; removing all docs hides the panels and the toggle.
+      pages[0]!.groups[0]!.items[1]!.docs = [{ text: 'Mobile note.' }]
+      handle.setPages(pages)
+      expect(docsOf(container, 'A.2').hidden).toBe(false)
+      for (const item of pages[0]!.groups[0]!.items) delete item.docs
+      handle.setPages(pages)
+      expect(docsOf(container, 'A.1').hidden).toBe(true)
+      expect(docsOf(container, 'A.2').hidden).toBe(true)
+      expect(container.querySelector<HTMLButtonElement>('.mc-docs-toggle')!.hidden).toBe(true)
+      expect(container.querySelector('[data-mc-mockup-id="A.1"] iframe')).toBe(iframe)
+
+      handle.destroy()
+    })
+  })
+
+  it('styles docs panels flush to the frame with 70% fills and no blur', () => {
+    expect(stylesCss).toMatch(/\.mc-docs \{[^}]*right: 100%;[^}]*width: 248px;[^}]*height: calc\(100% - 34px\);/)
+    expect(stylesCss).toContain('--mc-docs-bg: rgba(255, 255, 255, 0.7);')
+    expect(stylesCss).toContain('--mc-docs-bg: rgba(26, 26, 30, 0.7);')
+    expect(stylesCss).not.toMatch(/backdrop-filter/i)
+  })
+
   it('contains zero blur() calls anywhere in styles.css', () => {
     expect(stylesCss).toContain('.mc-root')
     expect(stylesCss).not.toMatch(/blur\s*\(/i)

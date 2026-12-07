@@ -1,5 +1,11 @@
 export { mountMockupCanvas } from './canvas.js'
 export {
+  docHighlightRect,
+  MAX_DOC_ENTRY_CHARS,
+  normalizeDocEntries,
+  resolveDocTargetRects,
+} from './docs.js'
+export {
   computePageLayout,
   findSpatialNeighbor,
   MOCKUP_HEADER_HEIGHT,
@@ -33,6 +39,7 @@ export type {
   CanvasPersistedState,
   MockupCanvasConfig,
   MockupCanvasHandle,
+  MockupDocEntry,
   MockupGroup,
   MockupItem,
   MockupMode,

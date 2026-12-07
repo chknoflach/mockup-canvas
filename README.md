@@ -66,6 +66,20 @@ An agent answers by appending an `agent` reply and setting `status: "answered"`;
 
 `changedMockups` takes bare mockup IDs (`"A.1"`, matches that ID on every page) or page-scoped keys (`"checkout:A.1"`) when several pages reuse the same mockup IDs.
 
+### Screen docs
+
+```ts
+{
+  id: 'A.1', title: 'Default', width: 900, height: 560, src: '?state=order-default',
+  docs: [
+    { text: 'Entry point after the offer email.' },
+    { text: 'Continues to the card form.', target: '[data-submit]' },
+  ],
+}
+```
+
+Docs show in a panel attached to the frame's left edge (plain text, max 160 characters per entry). Hovering an entry with a `target` CSS selector outlines the matching element(s) in that mockup. `D` (or the top-right docs icon, shown only on pages with docs) hides or shows all panels without moving anything on the canvas. `setPages()` updates docs in place without reloading iframes.
+
 ### Live updates
 
 ```ts
@@ -87,6 +101,7 @@ canvas.reloadMockups(['A.2'])
 - **Fit / Fill width:** tap `Shift` to toggle fit ↔ fill-width on the current mockup
 - **Pages:** `Space` toggles page selector (`↑`/`↓` + `Enter`, `Esc` or `Space` to close)
 - **Changes mode:** `c` (or top-right toggle) — `←`/`→` step changed screens on the active page, `↓` opens the changed list (`↑`/`↓` + `Enter`, `Esc` to close)
+- **Docs:** `d` (or top-right docs icon) shows or hides the attached screen docs
 - **Note mode:** `n` (or top-right note icon) — hover outlines the deepest element, click drops `(A)` + focused note input (`Enter` submits, `Shift+Enter` newline, `Esc` closes input then exits note mode). The popover opens beside the targeted element without covering it; drag it anywhere outside its inputs to move it until it closes
 - **Deep-link:** `?page=<pageId>&mockup=<id>` (or `?mockup=<id>`) opens the page and pans only without changing zoom
 

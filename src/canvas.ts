@@ -5,6 +5,7 @@ import {
   type PositionedMockup,
   type SpatialDirection,
 } from './layout.js'
+import { docHighlightRect, normalizeDocEntries, resolveDocTargetRects } from './docs.js'
 import {
   clampDraggedPosition,
   computePopoverPosition,
@@ -56,6 +57,12 @@ const NOTE_ICON_SVG = `<svg width="16" height="16" viewBox="0 0 16 16" fill="non
   <path d="M5.5 6h5M5.5 8.5h3" />
 </svg>`
 
+const DOCS_ICON_SVG = `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  <path d="M4 1.5h5.5L13 5v8.5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1Z" />
+  <path d="M9.5 1.5V5H13" />
+  <path d="M5.5 7.5h5M5.5 10h5M5.5 12.5h3" />
+</svg>`
+
 const CHEVRON_ICON_SVG = `<svg class="mc-dropdown-chevron" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
   <path d="M3 4.5 6 7.5 9 4.5" />
 </svg>`
@@ -86,6 +93,14 @@ interface MockupDomEntry {
   frame: HTMLElement
   hoverOutline: HTMLElement
   pinsLayer: HTMLElement
+  /** Docs panel attached to the frame's left edge, and its scrolling entry list. */
+  docsEl: HTMLElement
+  docsList: HTMLElement
+  /** Serialized normalized docs last rendered, compared by setPages(). */
+  docsKey: string
+  hasDocs: boolean
+  frameWidth: number
+  frameHeight: number
   staticBtn: HTMLButtonElement
   activeBtn: HTMLButtonElement
   iframe?: HTMLIFrameElement
@@ -314,9 +329,19 @@ export function mountMockupCanvas(
 
   changedGroup.append(changesModeBtn, prevChangedBtn, listChangedBtn, nextChangedBtn, changedMenu)
 
-  // Utility icon pair: Note mode + Recenter
+  // Utility icons: Docs + Note mode + Recenter
   const toolsGroup = document.createElement('div')
   toolsGroup.className = 'mc-control-group'
+
+  const docsBtn = document.createElement('button')
+  docsBtn.type = 'button'
+  docsBtn.className = 'mc-seg-btn mc-seg-icon mc-docs-toggle'
+  docsBtn.setAttribute('aria-label', 'Docs (D)')
+  docsBtn.setAttribute('aria-pressed', 'true')
+  docsBtn.title = 'Docs (D)'
+  docsBtn.innerHTML = DOCS_ICON_SVG
+  docsBtn.hidden = true
+  docsBtn.addEventListener('click', () => setDocsVisible(!docsVisible))
 
   const noteModeBtn = document.createElement('button')
   noteModeBtn.type = 'button'
@@ -335,7 +360,7 @@ export function mountMockupCanvas(
   recenterBtn.innerHTML = RECENTER_ICON_SVG
   recenterBtn.addEventListener('click', () => recenter(true))
 
-  toolsGroup.append(noteModeBtn, recenterBtn)
+  toolsGroup.append(docsBtn, noteModeBtn, recenterBtn)
   controls.append(changedGroup, toolsGroup)
   root.appendChild(controls)
 
@@ -370,6 +395,9 @@ export function mountMockupCanvas(
   let shiftDownAt = 0
   let noteMode = false
   let changesMode = false
+  let docsVisible = true
+  /** Element highlights shown while a targeted doc entry is hovered. */
+  let docHighlight: { mockupId: string; els: HTMLElement[] } | null = null
   let notes: CanvasNote[] = []
   let dynamicChangedMockups = new Set<string>()
   let focusedMockupId: string | null = null
@@ -633,6 +661,81 @@ export function mountMockupCanvas(
     const deletedId = activePopover.noteId
     commitState((state) => ({ ...state, notes: state.notes.filter((n) => n.id !== deletedId) }))
     closePopover()
+  }
+
+  function clearDocHighlight(): void {
+    if (!docHighlight) return
+    for (const el of docHighlight.els) el.remove()
+    docHighlight = null
+  }
+
+  /** Outline every element matching `selector` inside one mockup's frame. */
+  function showDocHighlight(mockupId: string, entry: MockupDomEntry, selector: string): void {
+    clearDocHighlight()
+    const rects = resolveDocTargetRects({
+      selector,
+      frameEl: entry.frame,
+      iframe: entry.iframe,
+      contentHost: entry.contentHost,
+      scale: viewport.scale,
+    })
+    const els: HTMLElement[] = []
+    for (const rect of rects) {
+      const box = docHighlightRect(rect, entry.frameWidth, entry.frameHeight)
+      if (!box) continue
+      const el = document.createElement('div')
+      el.className = 'mc-doc-highlight'
+      el.style.left = `${box.x}px`
+      el.style.top = `${box.y}px`
+      el.style.width = `${box.width}px`
+      el.style.height = `${box.height}px`
+      entry.frame.appendChild(el)
+      els.push(el)
+    }
+    docHighlight = { mockupId, els }
+  }
+
+  /** Rebuild a mockup's docs entries only when its normalized docs changed (no iframe reload). */
+  function renderDocs(mockupId: string, entry: MockupDomEntry, item: MockupItem): void {
+    const docs = normalizeDocEntries(item.docs)
+    const key = JSON.stringify(docs)
+    if (key === entry.docsKey) return
+    if (docHighlight?.mockupId === mockupId) clearDocHighlight()
+    entry.docsKey = key
+    entry.hasDocs = docs.length > 0
+    entry.docsList.replaceChildren(
+      ...docs.map(({ text, target }) => {
+        const row = document.createElement('div')
+        row.className = 'mc-doc-entry'
+        row.textContent = text
+        if (target) {
+          row.dataset.mcDocTarget = target
+          row.addEventListener('pointerenter', () => showDocHighlight(mockupId, entry, target))
+          row.addEventListener('pointerleave', clearDocHighlight)
+        }
+        return row
+      }),
+    )
+  }
+
+  /** Show docs panels per mockup and the toolbar toggle only when the active page has docs. */
+  function syncDocsVisibility(): void {
+    let pageHasDocs = false
+    for (const entry of mockupElements.values()) {
+      const open = docsVisible && entry.hasDocs
+      pageHasDocs ||= entry.hasDocs
+      entry.docsEl.hidden = !open
+      if (open) entry.el.dataset.mcDocsOpen = 'true'
+      else delete entry.el.dataset.mcDocsOpen
+    }
+    docsBtn.hidden = !pageHasDocs
+    docsBtn.setAttribute('aria-pressed', String(docsVisible))
+  }
+
+  function setDocsVisible(visible: boolean): void {
+    docsVisible = visible
+    if (!visible) clearDocHighlight()
+    syncDocsVisibility()
   }
 
   function setNoteMode(enabled: boolean): void {
@@ -1015,6 +1118,7 @@ export function mountMockupCanvas(
   /** Remove one mockup's card and run only its own cleanup. */
   function removeMockup(id: string, entry: MockupDomEntry): void {
     if (hoveredMockupId === id) clearHoverOutline()
+    if (docHighlight?.mockupId === id) clearDocHighlight()
     runCleanup(entry)
     entry.el.remove()
     mockupElements.delete(id)
@@ -1022,6 +1126,7 @@ export function mountMockupCanvas(
 
   function teardownPage(): void {
     clearHoverOutline()
+    clearDocHighlight()
     closePopover()
     for (const entry of mockupElements.values()) runCleanup(entry)
     mockupElements.clear()
@@ -1157,7 +1262,16 @@ export function mountMockupCanvas(
     pinsLayer.className = 'mc-note-pins'
     frame.appendChild(pinsLayer)
 
-    card.append(header, frame)
+    // Docs panel attached to the frame's left edge (outside the layout box: toggling never reflows)
+    const docsEl = document.createElement('aside')
+    docsEl.className = 'mc-docs'
+    docsEl.setAttribute('aria-label', `${item.id} docs`)
+    docsEl.hidden = true
+    const docsList = document.createElement('div')
+    docsList.className = 'mc-docs-list'
+    docsEl.appendChild(docsList)
+
+    card.append(header, frame, docsEl)
 
     return {
       el: card,
@@ -1166,6 +1280,12 @@ export function mountMockupCanvas(
       frame,
       hoverOutline,
       pinsLayer,
+      docsEl,
+      docsList,
+      docsKey: '[]',
+      hasDocs: false,
+      frameWidth: item.width,
+      frameHeight: item.height,
       staticBtn,
       activeBtn,
       iframe,
@@ -1185,6 +1305,9 @@ export function mountMockupCanvas(
     entry.el.style.width = `${rect.width}px`
     entry.frame.style.width = `${item.width}px`
     entry.frame.style.height = `${item.height}px`
+    entry.frameWidth = item.width
+    entry.frameHeight = item.height
+    renderDocs(item.id, entry, item)
     entry.titleSpan.textContent = item.title
     entry.title = item.title
     entry.configChanged = Boolean(item.changed)
@@ -1258,6 +1381,7 @@ export function mountMockupCanvas(
       if (layout.byId.has(activePopover.mockupId)) positionPopover()
       else closePopover()
     }
+    syncDocsVisibility()
     renderChangedStates()
     renderNotePins()
     return layout
@@ -1355,6 +1479,8 @@ export function mountMockupCanvas(
   function isInteractiveTarget(target: EventTarget | null): boolean {
     if (!(target instanceof Element)) return false
     if (target.closest('[data-mc-interactive="true"]')) return true
+    // Docs text stays selectable instead of dragging the canvas.
+    if (target.closest('.mc-docs')) return true
     if (!noteMode) {
       const activeFrame = target.closest('.mc-mockup[data-mc-mode="active"] .mc-frame')
       if (activeFrame) return true
@@ -1490,6 +1616,11 @@ export function mountMockupCanvas(
     if (e.target instanceof Element && e.target.closest('[data-mc-interactive="true"]')) {
       return
     }
+    if (!e.ctrlKey && !e.metaKey && e.target instanceof Element) {
+      // A docs list that overflows scrolls natively; otherwise the wheel keeps panning the canvas.
+      const docsList = e.target.closest<HTMLElement>('.mc-docs-list')
+      if (docsList && docsList.scrollHeight > docsList.clientHeight) return
+    }
     if (!noteMode && !e.ctrlKey && !e.metaKey && e.target instanceof Element) {
       const activeFrame = e.target.closest('.mc-mockup[data-mc-mode="active"] .mc-frame')
       if (activeFrame) return
@@ -1602,6 +1733,12 @@ export function mountMockupCanvas(
       if ((e.key === 'c' || e.key === 'C') && !e.repeat && !changedGroup.hidden) {
         e.preventDefault()
         setChangesMode(!changesMode)
+        return
+      }
+
+      if ((e.key === 'd' || e.key === 'D') && !e.repeat && !docsBtn.hidden) {
+        e.preventDefault()
+        setDocsVisible(!docsVisible)
         return
       }
 
@@ -1837,6 +1974,8 @@ export function mountMockupCanvas(
     isNoteMode: () => noteMode,
     setChangesMode,
     isChangesMode: () => changesMode,
+    setDocsVisible,
+    isDocsVisible: () => docsVisible,
     setChangedMockups(mockupIds: string[]) {
       const changedMockups = [...mockupIds]
       commitState((state) => ({ ...state, changedMockups }))
