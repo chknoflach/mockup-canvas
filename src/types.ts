@@ -15,6 +15,15 @@ export interface MockupItem {
   render?: (host: HTMLElement) => void | (() => void)
   /** Marks this mockup's number pill as having changes from the last agent turn. */
   changed?: boolean
+  /** Short documentation entries shown in a panel attached to the frame's left edge. */
+  docs?: MockupDocEntry[]
+}
+
+export interface MockupDocEntry {
+  /** One plain-text note about the screen (no markup; capped at MAX_DOC_ENTRY_CHARS). */
+  text: string
+  /** Optional CSS selector inside the mockup; hovering the entry highlights the matching element(s). */
+  target?: string
 }
 
 export interface MockupGroup {
@@ -141,6 +150,10 @@ export interface MockupCanvasHandle {
   setChangesMode(enabled: boolean): void
   /** Read whether changes mode is currently active. */
   isChangesMode(): boolean
+  /** Show or hide the attached per-screen docs panels (shown by default; no layout reflow). */
+  setDocsVisible(visible: boolean): void
+  /** Read whether docs panels are currently shown. */
+  isDocsVisible(): boolean
   /** Mark which mockups have changes from the last turn (bare IDs or "pageId:mockupId"; merges with item.changed). */
   setChangedMockups(mockupIds: string[]): void
   /**

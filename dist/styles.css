@@ -20,6 +20,8 @@
   --mc-changed-bg: #2563eb;
   --mc-changed-fg: #ffffff;
   --mc-frame-bg: #ffffff;
+  --mc-docs-bg: rgba(255, 255, 255, 0.7);
+  --mc-docs-hover: rgba(243, 243, 240, 0.88);
   --mc-font-sans: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif;
   --mc-font-mono: ui-monospace, 'SFMono-Regular', 'JetBrains Mono', Menlo, monospace;
 
@@ -64,6 +66,8 @@
     --mc-changed-bg: #3b82f6;
     --mc-changed-fg: #ffffff;
     --mc-frame-bg: #16161a;
+  --mc-docs-bg: rgba(26, 26, 30, 0.7);
+  --mc-docs-hover: rgba(36, 36, 41, 0.88);
   }
 }
 
@@ -87,6 +91,8 @@
   --mc-changed-bg: #3b82f6;
   --mc-changed-fg: #ffffff;
   --mc-frame-bg: #16161a;
+  --mc-docs-bg: rgba(26, 26, 30, 0.7);
+  --mc-docs-hover: rgba(36, 36, 41, 0.88);
 }
 
 .mc-page-item {
@@ -316,6 +322,16 @@
 
 .mc-seg-btn + .mc-seg-btn {
   border-left: 1px solid var(--mc-border);
+}
+
+.mc-seg-btn[hidden] {
+  display: none;
+}
+
+/* A hidden leading segment (Docs toggle off-page) hands its rounded start to the next one */
+.mc-seg-btn[hidden] + .mc-seg-btn {
+  border-left: none;
+  border-radius: 7px 0 0 7px;
 }
 
 .mc-seg-btn:hover {
@@ -609,8 +625,69 @@
   cursor: auto;
 }
 
-/* Note overlays inside each mockup frame */
-.mc-hover-outline {
+/* Docs panel attached flush to the frame's left edge; outside the layout box so toggling never reflows */
+.mc-docs {
+  position: absolute;
+  top: 34px;
+  right: 100%;
+  width: 248px;
+  height: calc(100% - 34px);
+  display: flex;
+  flex-direction: column;
+  background: var(--mc-docs-bg);
+  border: 1px solid var(--mc-border);
+  border-right: none;
+  border-radius: 6px 0 0 6px;
+  overflow: hidden;
+  color: var(--mc-text);
+  cursor: auto;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.mc-docs[hidden] {
+  display: none;
+}
+
+.mc-mockup[data-mc-docs-open='true'] > .mc-frame {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
+/* Hovered docs lift their mockup above neighbours they overlap */
+.mc-mockup:has(> .mc-docs:hover) {
+  z-index: 5;
+}
+
+.mc-docs-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.mc-doc-entry {
+  padding: 8px 10px;
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.mc-doc-entry + .mc-doc-entry {
+  border-top: 1px solid var(--mc-border);
+}
+
+.mc-doc-entry[data-mc-doc-target] {
+  cursor: pointer;
+}
+
+.mc-doc-entry[data-mc-doc-target]:hover {
+  background: var(--mc-docs-hover);
+}
+
+/* Note overlays inside each mockup frame; doc highlights share the hover outline look */
+.mc-hover-outline,
+.mc-doc-highlight {
   position: absolute;
   z-index: 3;
   pointer-events: none;
