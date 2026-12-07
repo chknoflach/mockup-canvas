@@ -342,7 +342,7 @@ export function mountMockupCanvas(
   docsBtn.type = 'button'
   docsBtn.className = 'mc-seg-btn mc-seg-icon mc-docs-toggle'
   docsBtn.setAttribute('aria-label', 'Docs (D)')
-  docsBtn.setAttribute('aria-pressed', 'true')
+  docsBtn.setAttribute('aria-pressed', 'false')
   docsBtn.title = 'Docs (D)'
   docsBtn.innerHTML = DOCS_ICON_SVG
   docsBtn.hidden = true
@@ -400,7 +400,7 @@ export function mountMockupCanvas(
   let shiftDownAt = 0
   let noteMode = false
   let changesMode = false
-  let docsVisible = true
+  let docsVisible = false
   /** Per-mockup open/closed docs choices keyed `${pageId}:${mockupId}`; reset by the global toggle. */
   const mockupDocsOverrides = new Map<string, boolean>()
   /** Whether any docs panel on the active page is open (drives the global toggle). */
