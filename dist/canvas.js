@@ -1447,18 +1447,16 @@ export function mountMockupCanvas(container, config) {
     };
     // Trackpad pan (two-finger scroll) + pinch/Cmd/Ctrl zoom toward cursor
     const onWheel = (e) => {
-        if (e.target instanceof Element && e.target.closest('[data-mc-interactive="true"]')) {
-            return;
-        }
         if (!e.ctrlKey && !e.metaKey && e.target instanceof Element) {
+            // Open floating menus/popovers own wheel scrolling; non-scrolling clickable controls (mockup
+            // headers, note pins, toolbar buttons) must not interrupt panning across the canvas.
+            if (e.target.closest('.mc-dropdown-menu, .mc-changed-menu, .mc-note-popover'))
+                return;
             // A docs list that overflows scrolls natively; otherwise the wheel keeps panning the canvas.
             const docsList = e.target.closest('.mc-docs-list');
             if (docsList && docsList.scrollHeight > docsList.clientHeight)
                 return;
-        }
-        if (!noteMode && !e.ctrlKey && !e.metaKey && e.target instanceof Element) {
-            const activeFrame = e.target.closest('.mc-mockup[data-mc-mode="active"] .mc-frame');
-            if (activeFrame)
+            if (!noteMode && e.target.closest('.mc-mockup[data-mc-mode="active"] .mc-frame'))
                 return;
         }
         e.preventDefault();

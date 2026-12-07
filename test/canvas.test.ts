@@ -217,6 +217,46 @@ describe('mountMockupCanvas', () => {
     handle.destroy()
   })
 
+  it('keeps wheel panning and zooming across mockup header controls while yielding to open menus', () => {
+    const container = document.getElementById('root')!
+    const pages = structuredClone(PAGES)
+    pages[0]!.groups[0]!.items[0]!.docs = [{ text: 'Doc entry.' }]
+    const handle = mountMockupCanvas(container, { pages, stateEndpoint: false })
+
+    const targets = [
+      container.querySelector<HTMLElement>('[data-mc-mockup-id="A.1"] .mc-mockup-id')!,
+      container.querySelector<HTMLElement>('[data-mc-mockup-id="A.1"] .mc-mockup-docs-btn')!,
+      container.querySelector<HTMLElement>('[data-mc-mockup-id="A.1"] .mc-toggle-btn')!,
+      container.querySelector<HTMLElement>('.mc-recenter')!,
+    ]
+    for (const target of targets) {
+      const before = handle.getViewport()
+      const pan = new WheelEvent('wheel', { deltaX: 30, deltaY: 20, bubbles: true, cancelable: true })
+      target.dispatchEvent(pan)
+      expect(pan.defaultPrevented).toBe(true)
+      expect(handle.getViewport().tx).toBe(before.tx - 30)
+      expect(handle.getViewport().ty).toBe(before.ty - 20)
+
+      const beforeZoom = handle.getViewport()
+      const zoom = new WheelEvent('wheel', { deltaY: -40, ctrlKey: true, bubbles: true, cancelable: true })
+      target.dispatchEvent(zoom)
+      expect(zoom.defaultPrevented).toBe(true)
+      expect(handle.getViewport().scale).toBeGreaterThan(beforeZoom.scale)
+    }
+
+    // Open dropdown menu keeps wheel scrolling for itself instead of panning the canvas behind it.
+    container.querySelector<HTMLButtonElement>('.mc-dropdown-trigger')!.click()
+    const menu = container.querySelector<HTMLElement>('.mc-dropdown-menu')!
+    expect(menu.hidden).toBe(false)
+    const beforeMenuWheel = handle.getViewport()
+    const menuWheel = new WheelEvent('wheel', { deltaY: 50, bubbles: true, cancelable: true })
+    menu.dispatchEvent(menuWheel)
+    expect(menuWheel.defaultPrevented).toBe(false)
+    expect(handle.getViewport()).toEqual(beforeMenuWheel)
+
+    handle.destroy()
+  })
+
   it('toggles note mode via button and "n" shortcut, places lettered notes, and marks changed mockups', () => {
     const container = document.getElementById('root')!
     const pagesWithChange: CanvasPage[] = [
