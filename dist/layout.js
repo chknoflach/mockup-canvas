@@ -30,6 +30,12 @@ export function computePageLayout(page) {
                 rowY += rowMaxHeight + ITEM_GAP_Y;
                 rowMaxHeight = 0;
             }
+            // An empty cell keeps its place in the row and is not drawn.
+            if (item.empty) {
+                rowX += item.width + ITEM_GAP_X;
+                col += 1;
+                continue;
+            }
             const outerHeight = MOCKUP_HEADER_HEIGHT + item.height;
             const rect = {
                 x: rowX,

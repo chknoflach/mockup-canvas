@@ -17,6 +17,11 @@ export interface MockupItem {
   changed?: boolean
   /** Short documentation entries shown in a panel attached to the frame's left edge. */
   docs?: MockupDocEntry[]
+  /**
+   * An empty cell: it keeps its place in the group's row (its `width` and one column) and nothing
+   * is drawn, so the mockups after it line up with the row above. Only `width` is used.
+   */
+  empty?: boolean
 }
 
 export interface MockupDocEntry {

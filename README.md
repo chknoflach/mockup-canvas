@@ -66,6 +66,14 @@ An agent answers by appending an `agent` reply and setting `status: "answered"`;
 
 `changedMockups` takes bare mockup IDs (`"A.1"`, matches that ID on every page) or page-scoped keys (`"checkout:A.1"`) when several pages reuse the same mockup IDs.
 
+### Empty cells
+
+An item with `empty: true` keeps its place in its group's row (its `width`, one column) and draws nothing, so a row can skip a cell and still line up with the row above:
+
+```ts
+{ empty: true, width: 375 }
+```
+
 ### Screen docs
 
 ```ts
