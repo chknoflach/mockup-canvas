@@ -155,7 +155,7 @@ export interface MockupCanvasHandle {
   setChangesMode(enabled: boolean): void
   /** Read whether changes mode is currently active. */
   isChangesMode(): boolean
-  /** Show or hide all attached per-screen docs panels, resetting per-mockup toggles (shown by default; no reflow). */
+  /** Show or hide all attached per-screen docs panels, resetting per-mockup toggles (hidden by default; no reflow). */
   setDocsVisible(visible: boolean): void
   /** Read the global docs default; a mockup's own docs toggle overrides it until the next global toggle. */
   isDocsVisible(): boolean

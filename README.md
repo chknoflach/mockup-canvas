@@ -86,7 +86,7 @@ An item with `empty: true` keeps its place in its group's row (its `width`, one 
 }
 ```
 
-Docs show in a panel attached to the frame's left edge (plain text, max 160 characters per entry). Hovering an entry with a `target` CSS selector outlines the matching element(s) in that mockup. A small docs icon right after the mockup ID marks every mockup that has docs and opens or closes just that mockup's panel. `D` (or the top-right docs icon, shown only on pages with docs) hides all panels when any is open, otherwise shows them all, and resets the per-mockup choices; nothing on the canvas moves. `setPages()` updates docs in place without reloading iframes.
+Docs start hidden and show in a panel attached to the frame's left edge (plain text, max 160 characters per entry). Hovering an entry with a `target` CSS selector outlines the matching element(s) in that mockup. A small docs icon right after the mockup ID marks every mockup that has docs and opens or closes just that mockup's panel. `D` (or the top-right docs icon, shown only on pages with docs) hides all panels when any is open, otherwise shows them all, and resets the per-mockup choices; nothing on the canvas moves. `setPages()` updates docs in place without reloading iframes.
 
 ### Live updates
 
