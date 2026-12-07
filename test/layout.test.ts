@@ -60,6 +60,31 @@ describe('layout', () => {
     expect(a3.rect.y).toBeGreaterThan(a1.rect.y + a1.rect.height)
   })
 
+  it('keeps an empty cell\'s place in its row without drawing it', () => {
+    const page: CanvasPage = {
+      id: 'grid',
+      title: 'Grid',
+      groups: [
+        {
+          title: 'Cards',
+          columns: 2,
+          items: [
+            { id: 'A.1', title: 'One', width: 300, height: 200 },
+            { id: 'A.2', title: 'Two', width: 400, height: 200 },
+            { id: '', title: '', width: 300, height: 0, empty: true },
+            { id: 'A.3', title: 'Three', width: 400, height: 200 },
+          ],
+        },
+      ],
+    }
+
+    const layout = computePageLayout(page)
+    expect(layout.byId.size).toBe(3)
+    expect(layout.groups[0]!.items).toHaveLength(3)
+    expect(layout.byId.get('A.3')!.rect.x).toBe(layout.byId.get('A.2')!.rect.x)
+    expect(layout.byId.get('A.3')!.rect.y).toBeGreaterThan(layout.byId.get('A.1')!.rect.y)
+  })
+
   it('finds visual neighbors in all 4 directions with edge wrap-around', () => {
     const page: CanvasPage = {
       id: 'checkout',
