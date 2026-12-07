@@ -1364,12 +1364,219 @@ describe('mountMockupCanvas', () => {
 
       handle.destroy()
     })
+
+    describe('per-mockup docs toggle', () => {
+      const btnOf = (container: HTMLElement, id: string) =>
+        container.querySelector<HTMLButtonElement>(`[data-mc-mockup-id="${id}"] .mc-mockup-docs-btn`)!
+      const twoDocsPages = (): CanvasPage[] => {
+        const pages = docsPages()
+        pages[0]!.groups[1]!.items[0]!.docs = [{ text: 'Card note.' }]
+        return pages
+      }
+      const press = (el: Element) => el.getAttribute('aria-pressed')
+
+      it('shows the indicator right after the ID only on mockups with docs', () => {
+        const container = document.getElementById('root')!
+        const handle = mountMockupCanvas(container, { pages: docsPages(), stateEndpoint: false })
+
+        for (const id of ['A.1', 'A.2', 'B.1']) {
+          const meta = container.querySelector<HTMLElement>(`[data-mc-mockup-id="${id}"] .mc-mockup-meta`)!
+          const btn = btnOf(container, id)
+          expect(meta.firstElementChild!.classList.contains('mc-mockup-id')).toBe(true)
+          expect(meta.firstElementChild!.nextElementSibling).toBe(btn)
+          expect(btn.nextElementSibling!.classList.contains('mc-mockup-title')).toBe(true)
+          expect(btn.type).toBe('button')
+          expect(btn.dataset.mcInteractive).toBe('true')
+          expect(btn.getAttribute('aria-label')).toBe(`${id} docs`)
+          expect(btn.querySelector('svg')).not.toBeNull()
+        }
+        expect(btnOf(container, 'A.1').hidden).toBe(false)
+        expect(btnOf(container, 'A.2').hidden).toBe(true)
+        expect(btnOf(container, 'B.1').hidden).toBe(true)
+
+        // Still indicates docs while every panel is closed.
+        handle.setDocsVisible(false)
+        expect(btnOf(container, 'A.1').hidden).toBe(false)
+        expect(press(btnOf(container, 'A.1'))).toBe('false')
+
+        handle.destroy()
+      })
+
+      it("toggles only that mockup's docs without reflow, drag or a stale highlight", () => {
+        const container = document.getElementById('root')!
+        const handle = mountMockupCanvas(container, { pages: twoDocsPages(), stateEndpoint: false })
+        const rootEl = container.querySelector<HTMLElement>('.mc-root')!
+        const btn = btnOf(container, 'A.1')
+        const card = container.querySelector<HTMLElement>('[data-mc-mockup-id="A.1"]')!
+        const frame = card.querySelector<HTMLElement>('.mc-frame')!
+        const iframe = card.querySelector('iframe')
+        frame.getBoundingClientRect = () => rectAt(0, 0, 900, 560)
+        const doc = document.implementation.createHTMLDocument('mockup')
+        Object.defineProperty(iframe!, 'contentDocument', { value: doc })
+        doc.body.innerHTML = '<button data-step></button>'
+        doc.querySelector<HTMLElement>('[data-step]')!.getBoundingClientRect = () => rectAt(100, 40, 30, 30)
+
+        expect(press(btn)).toBe('true')
+        expect(btn.title).toBe('Hide docs')
+
+        btn.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }))
+        expect(rootEl.dataset.mcDragging).toBeUndefined()
+
+        card.querySelectorAll<HTMLElement>('.mc-doc-entry')[1]!.dispatchEvent(new Event('pointerenter'))
+        expect(frame.querySelectorAll('.mc-doc-highlight').length).toBe(1)
+
+        const snapshot = () => ({
+          vp: handle.getViewport(),
+          cards: Array.from(container.querySelectorAll<HTMLElement>('.mc-mockup')).map((c) => c.getAttribute('style')),
+        })
+        const before = snapshot()
+        btn.click()
+        expect(docsOf(container, 'A.1').hidden).toBe(true)
+        expect(card.dataset.mcDocsOpen).toBeUndefined()
+        expect(frame.querySelectorAll('.mc-doc-highlight').length).toBe(0)
+        expect(press(btn)).toBe('false')
+        expect(btn.title).toBe('Show docs')
+        expect(docsOf(container, 'B.1').hidden).toBe(false)
+        expect(press(btnOf(container, 'B.1'))).toBe('true')
+        expect(snapshot()).toEqual(before)
+        expect(card.querySelector('iframe')).toBe(iframe)
+
+        btn.click()
+        expect(docsOf(container, 'A.1').hidden).toBe(false)
+        expect(press(btn)).toBe('true')
+        expect(btn.title).toBe('Hide docs')
+        expect(snapshot()).toEqual(before)
+
+        handle.destroy()
+      })
+
+      it('works with the global toggle and "d": any open panel hides all, all closed opens all', () => {
+        const container = document.getElementById('root')!
+        const handle = mountMockupCanvas(container, { pages: twoDocsPages(), stateEndpoint: false })
+        const docsBtn = container.querySelector<HTMLButtonElement>('.mc-docs-toggle')!
+        const d = () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'd' }))
+        const openIds = () => ['A.1', 'B.1'].filter((id) => !docsOf(container, id).hidden)
+
+        // Global off, open one mockup: the global toggle reads as on, and one click hides it again.
+        docsBtn.click()
+        expect(openIds()).toEqual([])
+        expect(press(docsBtn)).toBe('false')
+        btnOf(container, 'B.1').click()
+        expect(openIds()).toEqual(['B.1'])
+        expect(press(docsBtn)).toBe('true')
+        expect(handle.isDocsVisible()).toBe(false)
+        docsBtn.click()
+        expect(openIds()).toEqual([])
+        expect(press(docsBtn)).toBe('false')
+        expect(press(btnOf(container, 'B.1'))).toBe('false')
+
+        // Global on, close every panel one by one: a single "d" opens all of them.
+        d()
+        expect(openIds()).toEqual(['A.1', 'B.1'])
+        btnOf(container, 'A.1').click()
+        expect(press(docsBtn)).toBe('true')
+        btnOf(container, 'B.1').click()
+        expect(openIds()).toEqual([])
+        expect(press(docsBtn)).toBe('false')
+        d()
+        expect(openIds()).toEqual(['A.1', 'B.1'])
+        expect(press(docsBtn)).toBe('true')
+        expect(press(btnOf(container, 'A.1'))).toBe('true')
+
+        // One individually opened panel while global is off: "d" hides it.
+        d()
+        btnOf(container, 'A.1').click()
+        expect(openIds()).toEqual(['A.1'])
+        d()
+        expect(openIds()).toEqual([])
+
+        handle.destroy()
+      })
+
+      it('keeps a mockup choice across page switches, scoped per page, until the global toggle resets it', () => {
+        const pages = twoDocsPages()
+        // Same mockup ID reused on another page.
+        pages[1]!.groups[0]!.items.push({ id: 'A.1', title: 'Reused', width: 300, height: 200, src: '?r', docs: [{ text: 'Other page.' }] })
+        const container = document.getElementById('root')!
+        const handle = mountMockupCanvas(container, { pages, stateEndpoint: false })
+
+        btnOf(container, 'A.1').click()
+        expect(docsOf(container, 'A.1').hidden).toBe(true)
+
+        handle.goTo({ pageId: 'passkeys', animate: false })
+        expect(docsOf(container, 'A.1').hidden).toBe(false)
+        expect(press(btnOf(container, 'A.1'))).toBe('true')
+
+        handle.goTo({ pageId: 'checkout', animate: false })
+        expect(docsOf(container, 'A.1').hidden).toBe(true)
+        expect(docsOf(container, 'B.1').hidden).toBe(false)
+
+        // Global toggle off then on resets every per-mockup choice.
+        handle.setDocsVisible(false)
+        handle.setDocsVisible(true)
+        expect(docsOf(container, 'A.1').hidden).toBe(false)
+
+        handle.destroy()
+      })
+
+      it('setPages() shows and hides the indicator live and drops stale choices without reloading', () => {
+        const container = document.getElementById('root')!
+        const pages = docsPages()
+        const handle = mountMockupCanvas(container, { pages, stateEndpoint: false })
+        const iframe = container.querySelector('[data-mc-mockup-id="A.2"] iframe')
+        const src = iframe!.getAttribute('src')
+
+        // Added docs reveal the indicator and follow the global default.
+        pages[0]!.groups[0]!.items[1]!.docs = [{ text: 'Mobile note.' }]
+        handle.setPages(pages)
+        expect(btnOf(container, 'A.2').hidden).toBe(false)
+        expect(docsOf(container, 'A.2').hidden).toBe(false)
+
+        handle.setDocsVisible(false)
+        pages[0]!.groups[1]!.items[0]!.docs = [{ text: 'Card note.' }]
+        handle.setPages(pages)
+        expect(btnOf(container, 'B.1').hidden).toBe(false)
+        expect(docsOf(container, 'B.1').hidden).toBe(true)
+        handle.setDocsVisible(true)
+
+        // Removing docs hides indicator and panel and forgets the choice.
+        btnOf(container, 'A.2').click()
+        expect(docsOf(container, 'A.2').hidden).toBe(true)
+        delete pages[0]!.groups[0]!.items[1]!.docs
+        handle.setPages(pages)
+        expect(btnOf(container, 'A.2').hidden).toBe(true)
+        expect(docsOf(container, 'A.2').hidden).toBe(true)
+
+        pages[0]!.groups[0]!.items[1]!.docs = [{ text: 'Back again.' }]
+        handle.setPages(pages)
+        expect(btnOf(container, 'A.2').hidden).toBe(false)
+        expect(docsOf(container, 'A.2').hidden).toBe(false)
+        expect(press(btnOf(container, 'A.2'))).toBe('true')
+
+        expect(container.querySelector('[data-mc-mockup-id="A.2"] iframe')).toBe(iframe)
+        expect(iframe!.getAttribute('src')).toBe(src)
+
+        // Removing a mockup and re-adding it with the same ID forgets its closed choice.
+        btnOf(container, 'A.1').click()
+        expect(docsOf(container, 'A.1').hidden).toBe(true)
+        const removed = pages[0]!.groups[0]!.items.shift()!
+        handle.setPages(pages)
+        pages[0]!.groups[0]!.items.unshift(removed)
+        handle.setPages(pages)
+        expect(docsOf(container, 'A.1').hidden).toBe(false)
+        expect(press(btnOf(container, 'A.1'))).toBe('true')
+
+        handle.destroy()
+      })
+    })
   })
 
-  it('styles docs panels flush to the frame with 70% fills and no blur', () => {
+  it('styles docs panels flush to the frame with opaque surface fills and no blur', () => {
     expect(stylesCss).toMatch(/\.mc-docs \{[^}]*right: 100%;[^}]*width: 248px;[^}]*height: calc\(100% - 34px\);/)
-    expect(stylesCss).toContain('--mc-docs-bg: rgba(255, 255, 255, 0.7);')
-    expect(stylesCss).toContain('--mc-docs-bg: rgba(26, 26, 30, 0.7);')
+    expect(stylesCss).toMatch(/\.mc-docs \{[^}]*background: var\(--mc-surface\);/)
+    expect(stylesCss).toMatch(/\.mc-doc-entry\[data-mc-doc-target\]:hover \{[^}]*background: var\(--mc-surface-muted\);/)
+    expect(stylesCss).not.toContain('--mc-docs-bg')
+    expect(stylesCss).not.toContain('--mc-docs-hover')
     expect(stylesCss).not.toMatch(/backdrop-filter/i)
   })
 

@@ -20,8 +20,6 @@
   --mc-changed-bg: #2563eb;
   --mc-changed-fg: #ffffff;
   --mc-frame-bg: #ffffff;
-  --mc-docs-bg: rgba(255, 255, 255, 0.7);
-  --mc-docs-hover: rgba(243, 243, 240, 0.88);
   --mc-font-sans: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif;
   --mc-font-mono: ui-monospace, 'SFMono-Regular', 'JetBrains Mono', Menlo, monospace;
 
@@ -66,8 +64,6 @@
     --mc-changed-bg: #3b82f6;
     --mc-changed-fg: #ffffff;
     --mc-frame-bg: #16161a;
-  --mc-docs-bg: rgba(26, 26, 30, 0.7);
-  --mc-docs-hover: rgba(36, 36, 41, 0.88);
   }
 }
 
@@ -91,8 +87,6 @@
   --mc-changed-bg: #3b82f6;
   --mc-changed-fg: #ffffff;
   --mc-frame-bg: #16161a;
-  --mc-docs-bg: rgba(26, 26, 30, 0.7);
-  --mc-docs-hover: rgba(36, 36, 41, 0.88);
 }
 
 .mc-page-item {
@@ -457,6 +451,7 @@
 .mc-dropdown-trigger:focus-visible,
 .mc-toggle-btn:focus-visible,
 .mc-mockup-id:focus-visible,
+.mc-mockup-docs-btn:focus-visible,
 .mc-note-pin:focus-visible,
 .mc-note-submit:focus-visible,
 .mc-note-delete:focus-visible,
@@ -534,6 +529,43 @@
 .mc-mockup-id[data-mc-changed='true']:hover {
   text-decoration: none;
   opacity: 0.9;
+}
+
+/* Per-mockup docs toggle beside the ID; present only when the mockup has docs */
+.mc-mockup-docs-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 5px;
+  flex-shrink: 0;
+  color: var(--mc-text-muted);
+  background: transparent;
+  border: 1px solid transparent;
+  cursor: pointer;
+}
+
+.mc-mockup-docs-btn[hidden] {
+  display: none;
+}
+
+.mc-mockup-docs-btn:hover {
+  color: var(--mc-text);
+  background: var(--mc-surface);
+  border-color: var(--mc-border);
+}
+
+.mc-mockup-docs-btn[aria-pressed='true'] {
+  color: var(--mc-text);
+  background: var(--mc-surface);
+  border: 1px solid var(--mc-border);
+}
+
+.mc-mockup-docs-btn[aria-pressed='true']:hover {
+  border-color: var(--mc-border-strong);
 }
 
 .mc-mockup-title {
@@ -634,7 +666,7 @@
   height: calc(100% - 34px);
   display: flex;
   flex-direction: column;
-  background: var(--mc-docs-bg);
+  background: var(--mc-surface);
   border: 1px solid var(--mc-border);
   border-right: none;
   border-radius: 6px 0 0 6px;
@@ -682,7 +714,7 @@
 }
 
 .mc-doc-entry[data-mc-doc-target]:hover {
-  background: var(--mc-docs-hover);
+  background: var(--mc-surface-muted);
 }
 
 /* Note overlays inside each mockup frame; doc highlights share the hover outline look */

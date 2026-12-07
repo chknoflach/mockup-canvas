@@ -21,6 +21,8 @@ const DOCS_ICON_SVG = `<svg width="15" height="15" viewBox="0 0 16 16" fill="non
   <path d="M9.5 1.5V5H13" />
   <path d="M5.5 7.5h5M5.5 10h5M5.5 12.5h3" />
 </svg>`;
+/** Compact 12×12 docs icon for the per-mockup toggle beside the ID. */
+const DOCS_ICON_SMALL_SVG = DOCS_ICON_SVG.replace('width="15" height="15"', 'width="12" height="12"');
 const CHEVRON_ICON_SVG = `<svg class="mc-dropdown-chevron" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
   <path d="M3 4.5 6 7.5 9 4.5" />
 </svg>`;
@@ -218,7 +220,7 @@ export function mountMockupCanvas(container, config) {
     docsBtn.title = 'Docs (D)';
     docsBtn.innerHTML = DOCS_ICON_SVG;
     docsBtn.hidden = true;
-    docsBtn.addEventListener('click', () => setDocsVisible(!docsVisible));
+    docsBtn.addEventListener('click', () => setDocsVisible(!anyDocsOpen));
     const noteModeBtn = document.createElement('button');
     noteModeBtn.type = 'button';
     noteModeBtn.className = 'mc-seg-btn mc-seg-icon mc-note-toggle';
@@ -268,6 +270,10 @@ export function mountMockupCanvas(container, config) {
     let noteMode = false;
     let changesMode = false;
     let docsVisible = true;
+    /** Per-mockup open/closed docs choices keyed `${pageId}:${mockupId}`; reset by the global toggle. */
+    const mockupDocsOverrides = new Map();
+    /** Whether any docs panel on the active page is open (drives the global toggle). */
+    let anyDocsOpen = false;
     /** Element highlights shown while a targeted doc entry is hovered. */
     let docHighlight = null;
     let notes = [];
@@ -579,23 +585,48 @@ export function mountMockupCanvas(container, config) {
             return row;
         }));
     }
-    /** Show docs panels per mockup and the toolbar toggle only when the active page has docs. */
+    const docsOverrideKey = (mockupId) => `${activePage?.id ?? ''}:${mockupId}`;
+    /** Docs show when the mockup has them and its own choice (else the global default) says open. */
+    function isMockupDocsOpen(mockupId, entry) {
+        return entry.hasDocs && (mockupDocsOverrides.get(docsOverrideKey(mockupId)) ?? docsVisible);
+    }
+    /** Show docs panels and per-mockup toggles; the toolbar toggle only when the active page has docs. */
     function syncDocsVisibility() {
         let pageHasDocs = false;
-        for (const entry of mockupElements.values()) {
-            const open = docsVisible && entry.hasDocs;
+        anyDocsOpen = false;
+        for (const [mockupId, entry] of mockupElements) {
+            // A mockup without docs keeps no choice, so re-added docs follow the global default.
+            if (!entry.hasDocs)
+                mockupDocsOverrides.delete(docsOverrideKey(mockupId));
+            const open = isMockupDocsOpen(mockupId, entry);
             pageHasDocs ||= entry.hasDocs;
+            anyDocsOpen ||= open;
             entry.docsEl.hidden = !open;
             if (open)
                 entry.el.dataset.mcDocsOpen = 'true';
             else
                 delete entry.el.dataset.mcDocsOpen;
+            entry.docsBtn.hidden = !entry.hasDocs;
+            entry.docsBtn.setAttribute('aria-pressed', String(open));
+            entry.docsBtn.title = open ? 'Hide docs' : 'Show docs';
         }
         docsBtn.hidden = !pageHasDocs;
-        docsBtn.setAttribute('aria-pressed', String(docsVisible));
+        docsBtn.setAttribute('aria-pressed', String(anyDocsOpen));
+    }
+    /** Open or close one mockup's docs without touching the others or the layout. */
+    function toggleMockupDocs(mockupId) {
+        const entry = mockupElements.get(mockupId);
+        if (!entry?.hasDocs)
+            return;
+        const open = isMockupDocsOpen(mockupId, entry);
+        mockupDocsOverrides.set(docsOverrideKey(mockupId), !open);
+        if (open && docHighlight?.mockupId === mockupId)
+            clearDocHighlight();
+        syncDocsVisibility();
     }
     function setDocsVisible(visible) {
         docsVisible = visible;
+        mockupDocsOverrides.clear();
         if (!visible)
             clearDocHighlight();
         syncDocsVisibility();
@@ -1022,7 +1053,17 @@ export function mountMockupCanvas(container, config) {
         });
         const titleSpan = document.createElement('span');
         titleSpan.className = 'mc-mockup-title';
-        meta.append(idLink, titleSpan);
+        const mockupDocsBtn = document.createElement('button');
+        mockupDocsBtn.type = 'button';
+        mockupDocsBtn.className = 'mc-mockup-docs-btn';
+        mockupDocsBtn.dataset.mcInteractive = 'true';
+        mockupDocsBtn.setAttribute('aria-label', `${item.id} docs`);
+        mockupDocsBtn.setAttribute('aria-pressed', 'false');
+        mockupDocsBtn.title = 'Show docs';
+        mockupDocsBtn.innerHTML = DOCS_ICON_SMALL_SVG;
+        mockupDocsBtn.hidden = true;
+        mockupDocsBtn.addEventListener('click', () => toggleMockupDocs(item.id));
+        meta.append(idLink, mockupDocsBtn, titleSpan);
         // Right-aligned static / active toggle (defaults to static)
         const toggle = document.createElement('div');
         toggle.className = 'mc-toggle';
@@ -1095,6 +1136,7 @@ export function mountMockupCanvas(container, config) {
             pinsLayer,
             docsEl,
             docsList,
+            docsBtn: mockupDocsBtn,
             docsKey: '[]',
             hasDocs: false,
             frameWidth: item.width,
@@ -1523,7 +1565,7 @@ export function mountMockupCanvas(container, config) {
             }
             if ((e.key === 'd' || e.key === 'D') && !e.repeat && !docsBtn.hidden) {
                 e.preventDefault();
-                setDocsVisible(!docsVisible);
+                setDocsVisible(!anyDocsOpen);
                 return;
             }
             if ((e.key === 'n' || e.key === 'N') && !e.repeat) {
@@ -1690,6 +1732,23 @@ export function mountMockupCanvas(container, config) {
     function setPages(nextPages) {
         const prevPage = activePage;
         pages.splice(0, pages.length, ...nextPages);
+        // Drop saved per-mockup docs choices for pages/mockups that disappeared or lost their docs.
+        if (mockupDocsOverrides.size > 0) {
+            const liveDocKeys = new Set();
+            for (const page of pages) {
+                for (const group of page.groups) {
+                    for (const item of group.items) {
+                        if (normalizeDocEntries(item.docs).length > 0) {
+                            liveDocKeys.add(`${page.id}:${item.id}`);
+                        }
+                    }
+                }
+            }
+            for (const key of mockupDocsOverrides.keys()) {
+                if (!liveDocKeys.has(key))
+                    mockupDocsOverrides.delete(key);
+            }
+        }
         if (pages.length === 0)
             setDropdownOpen(false);
         renderPageButtons();
