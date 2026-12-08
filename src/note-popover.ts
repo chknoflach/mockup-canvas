@@ -60,9 +60,9 @@ function distanceToRect(point: { x: number; y: number }, rect: Rect): number {
 }
 
 /**
- * Place the popover next to the targeted element without covering it: try the four sides of
- * the element (clamped into the viewport) and take the one with the least overlap, then the
- * one closest to the pin. When every side still covers the element (it fills the view), also
+ * Place the popover next to the targeted element without covering it or its pin: try the four
+ * sides of the element, pushed past the pin when it sits outside the element (clamped into the
+ * viewport), and take the one covering element and pin least, then the one closest to the pin. When every side still covers the element (it fills the view), also
  * try the four sides of the pin and take the one covering the pin least, then the closest.
  * All coordinates are root-local screen pixels.
  */
@@ -82,11 +82,11 @@ export function computePopoverPosition(input: {
     height: h,
   })
 
-  const pick = (candidates: Rect[], avoid: Rect): Rect => {
+  const pick = (candidates: Rect[], cover: (c: Rect) => number): Rect => {
     let best = candidates[0]!
     let bestScore = [Infinity, Infinity]
     for (const c of candidates) {
-      const score = [overlapArea(c, avoid), distanceToRect(pin, c)]
+      const score = [cover(c), distanceToRect(pin, c)]
       if (score[0]! < bestScore[0]! || (score[0] === bestScore[0] && score[1]! < bestScore[1]!)) {
         best = c
         bestScore = score
@@ -95,14 +95,17 @@ export function computePopoverPosition(input: {
     return best
   }
 
+  const pinBox = { x: pin.x - PIN_BOX / 2, y: pin.y - PIN_BOX / 2, width: PIN_BOX, height: PIN_BOX }
+  const half = PIN_BOX / 2
   const besideElement = [
-    place(el.x + el.width + ELEMENT_GAP, pin.y - h / 2),
-    place(el.x - w - ELEMENT_GAP, pin.y - h / 2),
-    place(pin.x - w / 2, el.y + el.height + ELEMENT_GAP),
-    place(pin.x - w / 2, el.y - h - ELEMENT_GAP),
+    place(Math.max(el.x + el.width, pin.x + half) + ELEMENT_GAP, pin.y - h / 2),
+    place(Math.min(el.x, pin.x - half) - w - ELEMENT_GAP, pin.y - h / 2),
+    place(pin.x - w / 2, Math.max(el.y + el.height, pin.y + half) + ELEMENT_GAP),
+    place(pin.x - w / 2, Math.min(el.y, pin.y - half) - h - ELEMENT_GAP),
   ]
+  const elementAndPin = (c: Rect): number => overlapArea(c, el) + overlapArea(c, pinBox)
 
-  let chosen = pick(besideElement, el)
+  let chosen = pick(besideElement, elementAndPin)
   if (overlapArea(chosen, el) > 0) {
     const besidePin = [
       place(pin.x + PIN_GAP, pin.y - h / 2),
@@ -110,8 +113,7 @@ export function computePopoverPosition(input: {
       place(pin.x - w / 2, pin.y + PIN_GAP),
       place(pin.x - w / 2, pin.y - h - PIN_GAP),
     ]
-    const pinBox = { x: pin.x - PIN_BOX / 2, y: pin.y - PIN_BOX / 2, width: PIN_BOX, height: PIN_BOX }
-    chosen = pick([...besideElement, ...besidePin], pinBox)
+    chosen = pick([...besideElement, ...besidePin], (c) => overlapArea(c, pinBox))
   }
   return { left: Math.round(chosen.x), top: Math.round(chosen.y) }
 }

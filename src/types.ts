@@ -3,7 +3,7 @@ export type MockupMode = 'static' | 'active'
 export interface MockupItem {
   /** Short unique reference ID shown in the mockup header and used in deep links (e.g. "A.1"). */
   id: string
-  /** 1–2 word title shown next to the ID in the unified mockup header. */
+  /** Names what the screen shows in 1–2 words, so the header reads as a label beside the ID (e.g. "Card error"). */
   title: string
   /** Frame width in CSS pixels (e.g. 390 for mobile, 1280 for desktop). */
   width: number
@@ -15,7 +15,10 @@ export interface MockupItem {
   render?: (host: HTMLElement) => void | (() => void)
   /** Marks this mockup's number pill as having changes from the last agent turn. */
   changed?: boolean
-  /** Short documentation entries shown in a panel attached to the frame's left edge. */
+  /**
+   * Explains the screen to a reviewer: what it is for and how it connects to the rest of the flow.
+   * Shown in a panel attached to the frame's left edge.
+   */
   docs?: MockupDocEntry[]
   /**
    * An empty cell: it keeps its place in the group's row (its `width` and one column) and nothing
@@ -78,6 +81,10 @@ export interface NoteReply {
   createdAt: string
 }
 
+/**
+ * A comment thread about one spot on a mockup, pinned where it applies so the user and an agent
+ * can settle the question in place. A thread about the whole screen names no spot at all.
+ */
 export interface CanvasNote {
   /** Stable unique ID for this note record. */
   id: string
@@ -86,13 +93,20 @@ export interface CanvasNote {
   pageId: string
   mockupId: string
   mockupTitle: string
-  /** Click position in mockup-local CSS pixels. */
-  x: number
-  y: number
-  /** Optional text entered by the user. */
+  /** Exact click point in mockup-local CSS pixels; when both are set the pin sits here. */
+  x?: number
+  y?: number
+  /**
+   * CSS selector inside the mockup for the element this thread is about (same convention as a doc
+   * entry's `target`). The pin sits beside the first visible match and hovering it outlines the
+   * element. Defaults to `element.selector`; when none is set or nothing matches, the pin sits in
+   * the frame's top-right corner.
+   */
+  target?: string
+  /** The user's opening message; empty when an agent opens the thread with its first reply. */
   text: string
-  /** Exact element targeted by the note cursor tip. */
-  element: NoteElementInfo
+  /** Element under the click, recorded for notes placed by hand. */
+  element?: NoteElementInfo
   status: NoteStatus
   createdAt: string
   resolvedAt?: string

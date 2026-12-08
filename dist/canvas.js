@@ -1,9 +1,13 @@
 import { computePageLayout, findSpatialNeighbor, } from './layout.js';
 import { docHighlightRect, normalizeDocEntries, resolveDocTargetRects } from './docs.js';
 import { clampDraggedPosition, computePopoverPosition, createNotePopover, } from './note-popover.js';
-import { createStateStore, inspectMockupElement, isVisibleNote, nextNoteLetter } from './notes.js';
+import { createStateStore, inspectMockupElement, isPixelPinned, isVisibleNote, nextNoteLetter, noteTargetSelector, placeAnchoredPin, } from './notes.js';
 import { buildDeepLink, parseDeepLink, readStoredScale, resolveTarget, writeStoredScale, } from './url.js';
 import { clampScale, computeFillMockup, computeFitMockup, computeFitViewport, computeNavigateToMockup, computePanToTarget, interpolateViewport, panBy, zoomAtPoint, } from './viewport.js';
+/** Box (mockup-local) a popover keeps clear of when its note has no element to avoid. */
+function pinBox(point) {
+    return { x: point.x - 14, y: point.y - 14, width: 28, height: 28 };
+}
 const RECENTER_ICON_SVG = `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
   <path d="M2.5 5.5V3.5a1 1 0 0 1 1-1h2" />
   <path d="M10.5 2.5h2a1 1 0 0 1 1 1v2" />
@@ -274,7 +278,7 @@ export function mountMockupCanvas(container, config) {
     const mockupDocsOverrides = new Map();
     /** Whether any docs panel on the active page is open (drives the global toggle). */
     let anyDocsOpen = false;
-    /** Element highlights shown while a targeted doc entry is hovered. */
+    /** Element highlights shown while a targeted doc entry or a selector-anchored pin is hovered. */
     let docHighlight = null;
     let notes = [];
     let dynamicChangedMockups = new Set();
@@ -338,7 +342,7 @@ export function mountMockupCanvas(container, config) {
         const { tx, ty, scale } = viewport;
         const frameX = pos.frameRect.x;
         const frameY = pos.frameRect.y;
-        const el = activePopover.element.rect;
+        const el = activePopover.anchorRect;
         popover.place(computePopoverPosition({
             elementRect: {
                 x: tx + (frameX + el.x) * scale,
@@ -537,16 +541,26 @@ export function mountMockupCanvas(container, config) {
             el.remove();
         docHighlight = null;
     }
-    /** Outline every element matching `selector` inside one mockup's frame. */
-    function showDocHighlight(mockupId, entry, selector) {
-        clearDocHighlight();
-        const rects = resolveDocTargetRects({
+    /** Mockup-local rects of every element matching `selector` inside one mockup. */
+    function resolveTargetRects(entry, selector) {
+        return resolveDocTargetRects({
             selector,
             frameEl: entry.frame,
             iframe: entry.iframe,
             contentHost: entry.contentHost,
             scale: viewport.scale,
         });
+    }
+    /** The first match of `selector` visible inside the frame: the element a note's pin sits beside. */
+    function resolveNoteAnchor(entry, selector) {
+        if (!selector)
+            return null;
+        return (resolveTargetRects(entry, selector).find((r) => docHighlightRect(r, entry.frameWidth, entry.frameHeight)) ??
+            null);
+    }
+    /** Outline `rects` (mockup-local) inside one mockup's frame. */
+    function showHighlight(mockupId, entry, rects, fromPin = false) {
+        clearDocHighlight();
         const els = [];
         for (const rect of rects) {
             const box = docHighlightRect(rect, entry.frameWidth, entry.frameHeight);
@@ -561,7 +575,7 @@ export function mountMockupCanvas(container, config) {
             entry.frame.appendChild(el);
             els.push(el);
         }
-        docHighlight = { mockupId, els };
+        docHighlight = { mockupId, els, fromPin };
     }
     /** Rebuild a mockup's docs entries only when its normalized docs changed (no iframe reload). */
     function renderDocs(mockupId, entry, item) {
@@ -579,7 +593,7 @@ export function mountMockupCanvas(container, config) {
             row.textContent = text;
             if (target) {
                 row.dataset.mcDocTarget = target;
-                row.addEventListener('pointerenter', () => showDocHighlight(mockupId, entry, target));
+                row.addEventListener('pointerenter', () => showHighlight(mockupId, entry, resolveTargetRects(entry, target)));
                 row.addEventListener('pointerleave', clearDocHighlight);
             }
             return row;
@@ -897,53 +911,103 @@ export function mountMockupCanvas(container, config) {
         renderChangedControls();
     }
     function renderNotePins() {
+        for (const [mockupId, entry] of mockupElements)
+            renderMockupPins(mockupId, entry);
+    }
+    /**
+     * Draw one mockup's pins: notes with a click point sit there; the rest sit beside their target
+     * element (resolved live, so call again once the mockup's document has loaded).
+     */
+    function renderMockupPins(mockupId, entry) {
         if (!activePage)
             return;
-        const visibleOnPage = notes.filter((n) => n.pageId === activePage.id && isVisibleNote(n));
-        for (const [mockupId, entry] of mockupElements) {
-            entry.pinsLayer.replaceChildren();
-            const mockupNotes = visibleOnPage.filter((n) => n.mockupId === mockupId);
-            for (const note of mockupNotes) {
-                const pin = document.createElement('button');
-                pin.type = 'button';
-                pin.className = 'mc-note-pin';
-                pin.dataset.mcInteractive = 'true';
-                pin.dataset.mcNoteId = note.id;
-                pin.dataset.mcNoteLetter = note.letter;
-                pin.dataset.mcNoteStatus = note.status;
-                pin.textContent = note.letter;
-                const lastReply = note.replies?.[note.replies.length - 1];
-                pin.title = `${note.letter}: ${lastReply?.text || note.text || note.element.selector}`;
-                pin.style.left = `${note.x}px`;
-                pin.style.top = `${note.y}px`;
-                pin.addEventListener('click', (e) => {
-                    e.stopPropagation();
-                    openPopover({
-                        noteId: note.id,
-                        isNew: false,
-                        pageId: note.pageId,
-                        mockupId: note.mockupId,
-                        mockupTitle: note.mockupTitle,
-                        letter: note.letter,
-                        x: note.x,
-                        y: note.y,
-                        element: note.element,
-                        draggedPos: null,
-                    }, note);
-                });
-                entry.pinsLayer.appendChild(pin);
+        const pageId = activePage.id;
+        if (docHighlight?.fromPin && docHighlight.mockupId === mockupId)
+            clearDocHighlight();
+        entry.pinsLayer.replaceChildren();
+        const mockupNotes = notes.filter((n) => n.pageId === pageId && n.mockupId === mockupId && isVisibleNote(n));
+        const draft = activePopover?.isNew && activePopover.mockupId === mockupId ? activePopover : null;
+        let repositionPopover = false;
+        // Fixed pins first, so selector-anchored pins step around them.
+        const taken = mockupNotes.filter(isPixelPinned).map(({ x, y }) => ({ x, y }));
+        if (draft)
+            taken.push({ x: draft.x, y: draft.y });
+        for (const note of mockupNotes) {
+            const selector = noteTargetSelector(note);
+            // Selector-anchored notes look up their element live, so late or scrolled elements still resolve.
+            const anchored = !isPixelPinned(note) && selector ? selector : null;
+            let point;
+            let anchor = null;
+            if (isPixelPinned(note)) {
+                point = { x: note.x, y: note.y };
             }
-            // Show draft pin immediately while the user is typing a new note
-            if (activePopover?.isNew && activePopover.mockupId === mockupId) {
-                const draftPin = document.createElement('span');
-                draftPin.className = 'mc-note-pin';
-                draftPin.dataset.mcNoteDraft = 'true';
-                draftPin.textContent = activePopover.letter;
-                draftPin.style.left = `${activePopover.x}px`;
-                draftPin.style.top = `${activePopover.y}px`;
-                entry.pinsLayer.appendChild(draftPin);
+            else {
+                anchor = resolveNoteAnchor(entry, anchored);
+                point = placeAnchoredPin({ anchor, frameWidth: entry.frameWidth, frameHeight: entry.frameHeight, taken });
+                taken.push(point);
+                // An open thread follows its pin and element when they move (e.g. the document loaded).
+                if (activePopover?.noteId === note.id) {
+                    activePopover.x = point.x;
+                    activePopover.y = point.y;
+                    activePopover.anchorRect = anchor ?? pinBox(point);
+                    repositionPopover = true;
+                }
             }
+            const pin = document.createElement('button');
+            pin.type = 'button';
+            pin.className = 'mc-note-pin';
+            pin.dataset.mcInteractive = 'true';
+            pin.dataset.mcNoteId = note.id;
+            pin.dataset.mcNoteLetter = note.letter;
+            pin.dataset.mcNoteStatus = note.status;
+            pin.textContent = note.letter;
+            const lastReply = note.replies?.[note.replies.length - 1];
+            pin.title = `${note.letter}: ${lastReply?.text || note.text || selector || ''}`;
+            pin.style.left = `${point.x}px`;
+            pin.style.top = `${point.y}px`;
+            pin.addEventListener('click', (e) => {
+                e.stopPropagation();
+                // Selector-anchored threads open beside the element where it is now.
+                const live = resolveNoteAnchor(entry, anchored);
+                const fallback = isPixelPinned(note) ? note.element?.rect : undefined;
+                openPopover({
+                    noteId: note.id,
+                    isNew: false,
+                    pageId: note.pageId,
+                    mockupId: note.mockupId,
+                    mockupTitle: note.mockupTitle,
+                    letter: note.letter,
+                    x: point.x,
+                    y: point.y,
+                    anchorRect: live ?? fallback ?? pinBox(point),
+                    draggedPos: null,
+                }, note);
+            });
+            if (anchored) {
+                const highlight = () => {
+                    const live = resolveNoteAnchor(entry, anchored);
+                    if (live)
+                        showHighlight(mockupId, entry, [live], true);
+                };
+                pin.addEventListener('pointerenter', highlight);
+                pin.addEventListener('focus', highlight);
+                pin.addEventListener('pointerleave', clearDocHighlight);
+                pin.addEventListener('blur', clearDocHighlight);
+            }
+            entry.pinsLayer.appendChild(pin);
         }
+        // Show draft pin immediately while the user is typing a new note
+        if (draft) {
+            const draftPin = document.createElement('span');
+            draftPin.className = 'mc-note-pin';
+            draftPin.dataset.mcNoteDraft = 'true';
+            draftPin.textContent = draft.letter;
+            draftPin.style.left = `${draft.x}px`;
+            draftPin.style.top = `${draft.y}px`;
+            entry.pinsLayer.appendChild(draftPin);
+        }
+        if (repositionPopover)
+            positionPopover();
     }
     function setMockupMode(mockupId, mode) {
         mockupModes.set(mockupId, mode);
@@ -1003,12 +1067,20 @@ export function mountMockupCanvas(container, config) {
             btn.setAttribute('aria-selected', String(active));
         }
     }
-    /** Build a fresh iframe node; `loading="lazy"` is set before `src` so off-screen boards defer load. */
-    function createIframe(mode) {
+    /**
+     * Build a fresh iframe node; `loading="lazy"` is set before `src` so off-screen boards defer load.
+     * Once its document loads, the mockup's pins re-render so selector-anchored ones find their element.
+     */
+    function createIframe(mockupId, mode) {
         const iframe = document.createElement('iframe');
         iframe.className = 'mc-frame-content';
         iframe.setAttribute('loading', 'lazy');
         iframe.tabIndex = mode === 'active' ? 0 : -1;
+        iframe.addEventListener('load', () => {
+            const entry = mockupElements.get(mockupId);
+            if (!destroyed && entry?.iframe === iframe)
+                renderMockupPins(mockupId, entry);
+        });
         return iframe;
     }
     /**
@@ -1017,11 +1089,11 @@ export function mountMockupCanvas(container, config) {
      * in-flight `location.reload()` from the previous page can never hijack the new navigation back
      * to a removed URL.
      */
-    function swapIframe(entry, src) {
+    function swapIframe(mockupId, entry, src) {
         const prev = entry.iframe;
         if (!prev)
             return;
-        const next = createIframe(prev.tabIndex === 0 ? 'active' : 'static');
+        const next = createIframe(mockupId, prev.tabIndex === 0 ? 'active' : 'static');
         next.width = prev.width;
         next.height = prev.height;
         next.title = prev.title;
@@ -1104,7 +1176,7 @@ export function mountMockupCanvas(container, config) {
             frame.appendChild(contentHost);
         }
         else if (item.src) {
-            iframe = createIframe(mode);
+            iframe = createIframe(item.id, mode);
             frame.appendChild(iframe);
         }
         const shield = document.createElement('div');
@@ -1176,7 +1248,7 @@ export function mountMockupCanvas(container, config) {
                     entry.iframe.src = item.src;
                 }
                 else {
-                    swapIframe(entry, item.src);
+                    swapIframe(item.id, entry, item.src);
                 }
                 entry.baseSrc = item.src;
             }
@@ -1371,6 +1443,7 @@ export function mountMockupCanvas(container, config) {
                     letter,
                     x: localX,
                     y: localY,
+                    anchorRect: element.rect,
                     element,
                     draggedPos: null,
                 }, null);
@@ -1792,7 +1865,7 @@ export function mountMockupCanvas(container, config) {
         for (const [id, entry] of mockupElements) {
             if (!entry.iframe || (only && !only.has(id)))
                 continue;
-            swapIframe(entry, withReloadToken(entry.baseSrc ?? entry.iframe.getAttribute('src') ?? '', reloadCounter));
+            swapIframe(id, entry, withReloadToken(entry.baseSrc ?? entry.iframe.getAttribute('src') ?? '', reloadCounter));
         }
     }
     mountInitialPage();

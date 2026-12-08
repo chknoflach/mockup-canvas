@@ -1,7 +1,16 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { computePopoverPosition } from '../src/note-popover'
-import { createStateStore, indexToLetter, nextNoteLetter, normalizeState } from '../src/notes'
+import {
+  createStateStore,
+  indexToLetter,
+  isPixelPinned,
+  nextNoteLetter,
+  normalizeState,
+  noteTargetSelector,
+  placeAnchoredPin,
+  type PinPoint,
+} from '../src/notes'
 import type { CanvasNote, CanvasPersistedState, NoteStatus, Rect } from '../src/types'
 
 function makeNote(letter: string, status: NoteStatus = 'open'): CanvasNote {
@@ -57,6 +66,76 @@ describe('note helpers', () => {
   })
 })
 
+describe('selector-anchored notes', () => {
+  const frame = { frameWidth: 400, frameHeight: 300 }
+  const place = (anchor: Rect | null, taken: PinPoint[] = []) => placeAnchoredPin({ anchor, ...frame, taken })
+  /** The pin (≈27px round) drawn at `p` stays clear of `r`. */
+  const clearOf = (p: PinPoint, r: Rect) =>
+    p.x + 14 <= r.x || p.x - 14 >= r.x + r.width || p.y + 14 <= r.y || p.y - 14 >= r.y + r.height
+
+  it('keeps click points, falls back from target to element selector, and treats missing coordinates as anchored', () => {
+    const note = makeNote('A')
+    expect(isPixelPinned(note)).toBe(true)
+    expect(noteTargetSelector(note)).toBe('button')
+    const { x: _x, y: _y, element: _el, ...bare } = note
+    expect(isPixelPinned(bare)).toBe(false)
+    expect(isPixelPinned({ ...note, y: Number.NaN })).toBe(false)
+    expect(noteTargetSelector(bare)).toBeNull()
+    expect(noteTargetSelector({ ...bare, target: '  ' })).toBeNull()
+    expect(noteTargetSelector({ ...note, target: ' [data-step] ' })).toBe('[data-step]')
+  })
+
+  it('picks the first clear side (right, left, top, bottom), beside the first line of large elements', () => {
+    const button = { x: 20, y: 40, width: 120, height: 36 }
+    expect(place(button)).toEqual({ x: 158, y: 58 })
+
+    const nearRightEdge = { x: 300, y: 100, width: 90, height: 30 }
+    expect(place(nearRightEdge)).toEqual({ x: 282, y: 115 })
+
+    const fullWidthHeader = { x: 0, y: 0, width: 400, height: 40 }
+    expect(place(fullWidthHeader)).toEqual({ x: 18, y: 58 })
+
+    const fullWidthFooter = { x: 0, y: 260, width: 400, height: 40 }
+    expect(place(fullWidthFooter)).toEqual({ x: 18, y: 242 })
+
+    const tallPanel = { x: 20, y: 20, width: 100, height: 250 }
+    expect(place(tallPanel)).toEqual({ x: 138, y: 38 })
+
+    for (const r of [button, nearRightEdge, fullWidthHeader, fullWidthFooter, tallPanel]) {
+      expect(clearOf(place(r), r)).toBe(true)
+    }
+  })
+
+  it('clamps inside the frame with a margin, even when the element fills it', () => {
+    expect(place({ x: 20, y: -50, width: 60, height: 40 })).toEqual({ x: 98, y: 16 })
+    expect(place({ x: 0, y: 0, width: 400, height: 300 })).toEqual({ x: 384, y: 16 })
+    expect(placeAnchoredPin({ anchor: null, frameWidth: 20, frameHeight: 20, taken: [] })).toEqual({ x: 16, y: 16 })
+  })
+
+  it('steps around pins already placed on the same side, never stacking two on one spot', () => {
+    const button = { x: 20, y: 40, width: 120, height: 36 }
+    const first = place(button)
+    const second = place(button, [first])
+    const third = place(button, [first, second])
+    expect([first, second, third]).toEqual([
+      { x: 158, y: 58 },
+      { x: 158, y: 88 },
+      { x: 158, y: 28 },
+    ])
+    for (const p of [second, third]) expect(clearOf(p, button)).toBe(true)
+  })
+
+  it('puts pins without an element in the top-right corner, offset leftward per pin', () => {
+    const taken: PinPoint[] = []
+    for (let i = 0; i < 3; i += 1) taken.push(place(null, taken))
+    expect(taken).toEqual([
+      { x: 384, y: 16 },
+      { x: 354, y: 16 },
+      { x: 324, y: 16 },
+    ])
+  })
+})
+
 describe('computePopoverPosition', () => {
   const viewport = { width: 1280, height: 800 }
   const popover = { width: 260, height: 84 }
@@ -92,6 +171,18 @@ describe('computePopoverPosition', () => {
     const pos = computePopoverPosition({ elementRect: el, pin: { x: 1200, y: 320 }, popover, viewport })
     expect(overlaps(rectOf(pos), el)).toBe(false)
     expect(inView(pos)).toBe(true)
+  })
+
+  it('keeps clear of both the element and a pin sitting just outside it', () => {
+    const el = { x: 400, y: 300, width: 80, height: 32 }
+    // Selector-anchored pins sit 18px past the element edge, inside the gap a popover would use.
+    for (const pin of [{ x: 498, y: 316 }, { x: 382, y: 316 }, { x: 440, y: 282 }, { x: 440, y: 350 }]) {
+      const pos = computePopoverPosition({ elementRect: el, pin, popover, viewport })
+      const pinBox = { x: pin.x - 14, y: pin.y - 14, width: 28, height: 28 }
+      expect(overlaps(rectOf(pos), el)).toBe(false)
+      expect(overlaps(rectOf(pos), pinBox)).toBe(false)
+      expect(inView(pos)).toBe(true)
+    }
   })
 
   it('falls back to the clearest spot beside the pin when the element fills the view', () => {

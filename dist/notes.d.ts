@@ -1,10 +1,31 @@
-import type { CanvasNote, CanvasPersistedState, NoteElementInfo } from './types.js';
+import type { CanvasNote, CanvasPersistedState, NoteElementInfo, Rect } from './types.js';
 /** Notes that show a pin on the canvas and hold their letter: waiting on the agent or on the user. */
 export declare function isVisibleNote(note: CanvasNote): boolean;
 /** Convert a 0-based index to spreadsheet-style letters: 0 -> "A", 25 -> "Z", 26 -> "AA". */
 export declare function indexToLetter(index: number): string;
 /** Pick the next letter not used by a visible note among `notesOnPage` (starts at "A"). */
 export declare function nextNoteLetter(notesOnPage: CanvasNote[]): string;
+/** A pin centre in mockup-local CSS pixels. */
+export interface PinPoint {
+    x: number;
+    y: number;
+}
+/** Whether the note keeps its recorded click point (both `x` and `y` are finite numbers). */
+export declare function isPixelPinned(note: CanvasNote): note is CanvasNote & PinPoint;
+/** The selector naming the element a note is about, or null for a screen-wide note. */
+export declare function noteTargetSelector(note: CanvasNote): string | null;
+/**
+ * Place a selector-anchored pin in clear space beside its element: the first side (right, left,
+ * top, bottom) with room inside the frame, near the element's start corner. Without an element
+ * (no selector or no visible match) the pin sits in the frame's top-right corner. Pins already in
+ * `taken` are stepped around along that side so no two stack on one spot.
+ */
+export declare function placeAnchoredPin(input: {
+    anchor: Rect | null;
+    frameWidth: number;
+    frameHeight: number;
+    taken: readonly PinPoint[];
+}): PinPoint;
 /** Build a compact, human- and agent-readable CSS selector path for an element. */
 export declare function describeElementSelector(el: Element): string;
 export interface InspectedTarget {

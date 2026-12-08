@@ -21,6 +21,77 @@ export function nextNoteLetter(notesOnPage) {
     }
     return indexToLetter(idx);
 }
+/** Whether the note keeps its recorded click point (both `x` and `y` are finite numbers). */
+export function isPixelPinned(note) {
+    return Number.isFinite(note.x) && Number.isFinite(note.y);
+}
+/** The selector naming the element a note is about, or null for a screen-wide note. */
+export function noteTargetSelector(note) {
+    const selector = (note.target ?? note.element?.selector)?.trim();
+    return selector || null;
+}
+/** Distance from the element's edge to a pin's centre (clears the pin's radius with a small gap). */
+const PIN_GAP = 18;
+/** Closest a pin centre comes to the frame edge, so the whole pin stays visible. */
+const PIN_MARGIN = 16;
+/** Pin centres closer than this on both axes would overlap. */
+const PIN_SPACING = 30;
+function clamp(value, min, max) {
+    return Math.min(Math.max(value, min), Math.max(min, max));
+}
+/**
+ * Place a selector-anchored pin in clear space beside its element: the first side (right, left,
+ * top, bottom) with room inside the frame, near the element's start corner. Without an element
+ * (no selector or no visible match) the pin sits in the frame's top-right corner. Pins already in
+ * `taken` are stepped around along that side so no two stack on one spot.
+ */
+export function placeAnchoredPin(input) {
+    const { anchor, frameWidth: w, frameHeight: h, taken } = input;
+    const inFrame = (x, y) => ({
+        x: Math.round(clamp(x, PIN_MARGIN, w - PIN_MARGIN)),
+        y: Math.round(clamp(y, PIN_MARGIN, h - PIN_MARGIN)),
+    });
+    let base;
+    let axis;
+    if (!anchor) {
+        base = inFrame(w - PIN_MARGIN, PIN_MARGIN);
+        axis = 'x';
+    }
+    else {
+        // Centred on small elements, beside the first line of large ones.
+        const alongX = anchor.x + Math.min(anchor.width / 2, PIN_GAP);
+        const alongY = anchor.y + Math.min(anchor.height / 2, PIN_GAP);
+        const right = anchor.x + anchor.width + PIN_GAP;
+        const left = anchor.x - PIN_GAP;
+        const top = anchor.y - PIN_GAP;
+        const bottom = anchor.y + anchor.height + PIN_GAP;
+        const sides = [
+            { fits: right <= w - PIN_MARGIN, x: right, y: alongY, axis: 'y' },
+            { fits: left >= PIN_MARGIN, x: left, y: alongY, axis: 'y' },
+            { fits: top >= PIN_MARGIN, x: alongX, y: top, axis: 'x' },
+            { fits: bottom <= h - PIN_MARGIN, x: alongX, y: bottom, axis: 'x' },
+        ];
+        // The element fills the frame: its own top-right corner is the clearest spot left.
+        const side = sides.find((s) => s.fits) ?? {
+            x: anchor.x + anchor.width - PIN_MARGIN,
+            y: anchor.y + PIN_MARGIN,
+            axis: 'x',
+        };
+        base = inFrame(side.x, side.y);
+        axis = side.axis;
+    }
+    const isFree = (p) => taken.every((t) => Math.abs(t.x - p.x) >= PIN_SPACING || Math.abs(t.y - p.y) >= PIN_SPACING);
+    const steps = Math.ceil((axis === 'x' ? w : h) / PIN_SPACING);
+    for (let i = 0; i <= steps; i += 1) {
+        for (const dir of i === 0 ? [0] : [1, -1]) {
+            const shift = dir * i * PIN_SPACING;
+            const p = axis === 'x' ? inFrame(base.x + shift, base.y) : inFrame(base.x, base.y + shift);
+            if (isFree(p))
+                return p;
+        }
+    }
+    return base;
+}
 /** Build a compact, human- and agent-readable CSS selector path for an element. */
 export function describeElementSelector(el) {
     const parts = [];

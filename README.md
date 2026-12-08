@@ -53,16 +53,22 @@ Writes are read-modify-write against the latest server state, so notes an agent 
 
 ### Note replies
 
-Notes carry an optional `replies` thread (oldest first) for a back-and-forth with an agent:
+A note is a thread about one spot on a screen, so an agent and the user can settle a question right where it applies. Notes the user places carry their click point (`x`, `y`), which wins whenever both are set. An agent asks its own question as an answered thread anchored with `target`, the same CSS selector convention as doc targets, and the pin appears right beside that element, clear of it:
 
 ```jsonc
 {
+  "id": "note-cta-color", "letter": "A", "pageId": "checkout", "mockupId": "A.1", "mockupTitle": "Default",
+  "target": "[data-submit]", // omit for a question about the whole screen
+  "text": "",
   "status": "answered", // "open" = waiting for the agent, "answered" = waiting for the user, "resolved" = done
-  "replies": [{ "author": "agent", "text": "Switched to the brand green", "createdAt": "2026-12-02T10:00:00.000Z" }]
+  "createdAt": "2026-12-02T09:00:00.000Z",
+  "replies": [{ "author": "agent", "text": "Should the pay button use the brand green?", "createdAt": "2026-12-02T09:00:00.000Z" }]
 }
 ```
 
-An agent answers by appending an `agent` reply and setting `status: "answered"`; the pin turns orange. Clicking it shows the thread: `✓` resolves the note, a follow-up appends a `user` reply and sets the note back to `open`. Open and answered notes both keep their letter.
+The pin finds its element as soon as the screen has loaded and hovering it outlines the element. A note without `target` (or whose selector matches nothing visible) sits in the screen's top-right corner.
+
+`replies` holds the thread, oldest first. An agent answers by appending an `agent` reply and setting `status: "answered"`; the pin turns orange. Clicking it shows the thread beside the element: `✓` resolves the note, a follow-up appends a `user` reply and sets the note back to `open`. Open and answered notes both keep their letter.
 
 `changedMockups` takes bare mockup IDs (`"A.1"`, matches that ID on every page) or page-scoped keys (`"checkout:A.1"`) when several pages reuse the same mockup IDs.
 
@@ -86,7 +92,7 @@ An item with `empty: true` keeps its place in its group's row (its `width`, one 
 }
 ```
 
-Docs start hidden and show in a panel attached to the frame's left edge (plain text, max 160 characters per entry). Hovering an entry with a `target` CSS selector outlines the matching element(s) in that mockup. A small docs icon right after the mockup ID marks every mockup that has docs and opens or closes just that mockup's panel. `D` (or the top-right docs icon, shown only on pages with docs) hides all panels when any is open, otherwise shows them all, and resets the per-mockup choices; nothing on the canvas moves. `setPages()` updates docs in place without reloading iframes.
+Docs explain a screen to whoever reviews it: what it is for, how it connects to the flow, and what each key element does. Keep each entry one short plain-text fact (max 160 characters) and give it a `target` CSS selector when it describes a specific element; hovering the entry then outlines the matching element(s). Docs start hidden and show in a panel attached to the frame's left edge. A small docs icon right after the mockup ID marks every mockup that has docs and opens or closes just that mockup's panel. `D` (or the top-right docs icon, shown only on pages with docs) hides all panels when any is open, otherwise shows them all, and resets the per-mockup choices; nothing on the canvas moves. `setPages()` updates docs in place without reloading iframes.
 
 ### Live updates
 
