@@ -4,8 +4,9 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mountMockupCanvas } from '../src/canvas'
-import { GROUP_HEADER_GAP, GROUP_HEADER_HEIGHT } from '../src/layout'
-import type { CanvasNote, CanvasPage, CanvasPersistedState } from '../src/types'
+import { computePageLayout, GROUP_HEADER_GAP, GROUP_HEADER_HEIGHT } from '../src/layout'
+import { computePopoverPosition } from '../src/note-popover'
+import type { CanvasNote, CanvasPage, CanvasPersistedState, Rect } from '../src/types'
 
 // Read from disk: vitest serves `?raw` CSS imports as an empty string, which would make CSS checks vacuous.
 const stylesCss = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../src/styles.css'), 'utf8')
@@ -1184,6 +1185,202 @@ describe('mountMockupCanvas', () => {
       pin('B')!.click()
       expect(parseFloat(popover.style.left) + 420).toBeLessThanOrEqual(1280 - 16)
       expect(parseFloat(popover.style.top) + 300).toBeLessThanOrEqual(800 - 16)
+
+      handle.destroy()
+    })
+  })
+
+  describe('selector-anchored notes', () => {
+    const rectAt = (left: number, top: number, width: number, height: number): DOMRect =>
+      ({ left, top, width, height, x: left, y: top, right: left + width, bottom: top + height, toJSON: () => ({}) }) as DOMRect
+
+    const note = (letter: string, extra: Partial<CanvasNote>): CanvasNote => ({
+      id: `note-${letter}`,
+      letter,
+      pageId: 'checkout',
+      mockupId: 'A.1',
+      mockupTitle: 'Default',
+      text: `Question ${letter}`,
+      status: 'open',
+      createdAt: '2026-12-01T09:00:00.000Z',
+      ...extra,
+    })
+
+    async function mountWithNotes(notes: CanvasNote[]) {
+      window.localStorage.setItem('mockup-canvas:state', JSON.stringify({ notes, changedMockups: [] }))
+      const container = document.getElementById('root')!
+      const handle = mountMockupCanvas(container, { pages: PAGES, stateEndpoint: false })
+      await vi.waitFor(() => expect(handle.getNotes()).toHaveLength(notes.length))
+      const card = container.querySelector<HTMLElement>('[data-mc-mockup-id="A.1"]')!
+      const pin = (letter: string) =>
+        container.querySelector<HTMLButtonElement>(`.mc-note-pin[data-mc-note-letter="${letter}"]`)!
+      const at = (letter: string) => ({ x: parseFloat(pin(letter).style.left), y: parseFloat(pin(letter).style.top) })
+      /** Stand in for the mockup document finishing its (lazy) load. */
+      const loadDocument = (html: string, rects: Record<string, Rect>) => {
+        const doc = document.implementation.createHTMLDocument('mockup')
+        doc.body.innerHTML = html
+        for (const [selector, r] of Object.entries(rects)) {
+          doc.querySelector<HTMLElement>(selector)!.getBoundingClientRect = () => rectAt(r.x, r.y, r.width, r.height)
+        }
+        const iframe = card.querySelector('iframe')!
+        Object.defineProperty(iframe, 'contentDocument', { value: doc, configurable: true })
+        iframe.dispatchEvent(new Event('load'))
+        return doc
+      }
+      return { container, handle, card, pin, at, loadDocument }
+    }
+
+    it('places pins beside their element once the iframe loads, with fallbacks for screen-wide and unmatched notes', async () => {
+      const { card, pin, at, loadDocument, handle } = await mountWithNotes([
+        note('A', { target: '[data-step]' }),
+        note('B', {}),
+        note('C', {
+          x: 50,
+          y: 60,
+          element: { tag: 'button', selector: '[data-step]', rect: { x: 40, y: 50, width: 20, height: 20 } },
+        }),
+        note('D', { target: '.missing' }),
+      ])
+
+      // Before the document loads nothing matches: every anchored pin waits in the top-right corner, none stacked.
+      expect(at('A')).toEqual({ x: 884, y: 16 })
+      expect(at('B')).toEqual({ x: 854, y: 16 })
+      expect(at('C')).toEqual({ x: 50, y: 60 })
+      expect(at('D')).toEqual({ x: 824, y: 16 })
+      expect(pin('A').title).toBe('A: Question A')
+
+      loadDocument('<button data-step></button>', { '[data-step]': { x: 100, y: 40, width: 30, height: 30 } })
+      expect(at('A')).toEqual({ x: 148, y: 55 })
+      expect(at('B')).toEqual({ x: 884, y: 16 })
+      expect(at('C')).toEqual({ x: 50, y: 60 })
+      expect(at('D')).toEqual({ x: 854, y: 16 })
+
+      // A reload swaps the iframe; its load re-positions the pins against the new document.
+      handle.reloadMockups(['A.1'])
+      const swapped = card.querySelector('iframe')!
+      const doc = document.implementation.createHTMLDocument('mockup')
+      doc.body.innerHTML = '<button data-step></button>'
+      doc.querySelector<HTMLElement>('[data-step]')!.getBoundingClientRect = () => rectAt(860, 200, 30, 30)
+      Object.defineProperty(swapped, 'contentDocument', { value: doc })
+      swapped.dispatchEvent(new Event('load'))
+      expect(at('A')).toEqual({ x: 842, y: 215 })
+
+      handle.destroy()
+    })
+
+    it('opens the thread beside the element where it is now, never over it', async () => {
+      const { container, handle, pin, at, loadDocument } = await mountWithNotes([note('A', { target: '[data-step]' })])
+      const doc = loadDocument('<button data-step></button>', { '[data-step]': { x: 100, y: 40, width: 30, height: 30 } })
+      // The element moved after the pins rendered: pin and popover follow the live rect.
+      const live = { x: 120, y: 200, width: 200, height: 60 }
+      doc.querySelector<HTMLElement>('[data-step]')!.getBoundingClientRect = () => rectAt(live.x, live.y, live.width, live.height)
+      pin('A').click()
+      expect(at('A')).toEqual({ x: 338, y: 218 })
+
+      const popover = container.querySelector<HTMLElement>('.mc-note-popover')!
+      expect(popover.hidden).toBe(false)
+      const { tx, ty, scale } = handle.getViewport()
+      const frame = computePageLayout(PAGES[0]!).byId.get('A.1')!.frameRect
+      const screen = (x: number, y: number) => ({ x: tx + (frame.x + x) * scale, y: ty + (frame.y + y) * scale })
+      const el = { ...screen(live.x, live.y), width: live.width * scale, height: live.height * scale }
+      const expected = computePopoverPosition({
+        elementRect: el,
+        pin: screen(338, 218),
+        popover: { width: 260, height: 84 },
+        viewport: { width: window.innerWidth, height: window.innerHeight },
+      })
+      const placed = { left: parseFloat(popover.style.left), top: parseFloat(popover.style.top) }
+      expect(placed).toEqual(expected)
+      const covers = (r: Rect) =>
+        placed.left < r.x + r.width && placed.left + 260 > r.x && placed.top < r.y + r.height && placed.top + 84 > r.y
+      expect(covers(el)).toBe(false)
+      const pinAt = screen(338, 218)
+      expect(covers({ x: pinAt.x - 14 * scale, y: pinAt.y - 14 * scale, width: 28 * scale, height: 28 * scale })).toBe(false)
+
+      handle.destroy()
+    })
+
+    it('moves an open thread with its pin when the document loads, and resolves late elements on hover', async () => {
+      const { container, handle, card, pin, at, loadDocument } = await mountWithNotes([
+        note('A', { target: '[data-step]', element: { tag: 'div', selector: 'div', rect: { x: 0, y: 0, width: 900, height: 560 } } }),
+      ])
+      const popover = container.querySelector<HTMLElement>('.mc-note-popover')!
+      const placed = () => ({ left: parseFloat(popover.style.left), top: parseFloat(popover.style.top) })
+      const { tx, ty, scale } = handle.getViewport()
+      const frame = computePageLayout(PAGES[0]!).byId.get('A.1')!.frameRect
+      const screenBox = (r: Rect) => ({
+        x: tx + (frame.x + r.x) * scale,
+        y: ty + (frame.y + r.y) * scale,
+        width: r.width * scale,
+        height: r.height * scale,
+      })
+      const expectedFor = (pinAt: { x: number; y: number }, r: Rect) => {
+        const box = screenBox(r)
+        return computePopoverPosition({
+          elementRect: box,
+          pin: { x: tx + (frame.x + pinAt.x) * scale, y: ty + (frame.y + pinAt.y) * scale },
+          popover: { width: 260, height: 84 },
+          viewport: { width: window.innerWidth, height: window.innerHeight },
+        })
+      }
+
+      // Unmatched: the corner pin is what the popover avoids, not the stale recorded element.
+      pin('A').click()
+      expect(at('A')).toEqual({ x: 884, y: 16 })
+      expect(placed()).toEqual(expectedFor({ x: 884, y: 16 }, { x: 870, y: 2, width: 28, height: 28 }))
+
+      // The element appears without a load event: hovering still finds it.
+      const doc = document.implementation.createHTMLDocument('mockup')
+      doc.body.innerHTML = '<button data-step></button>'
+      doc.querySelector<HTMLElement>('[data-step]')!.getBoundingClientRect = () => rectAt(100, 40, 30, 30)
+      Object.defineProperty(card.querySelector('iframe')!, 'contentDocument', { value: doc, configurable: true })
+      pin('A').dispatchEvent(new Event('pointerenter'))
+      expect(card.querySelectorAll('.mc-frame .mc-doc-highlight')).toHaveLength(1)
+      pin('A').dispatchEvent(new Event('pointerleave'))
+
+      // The load re-positions the pin and the open thread follows it.
+      loadDocument('<button data-step></button>', { '[data-step]': { x: 100, y: 40, width: 30, height: 30 } })
+      expect(at('A')).toEqual({ x: 148, y: 55 })
+      expect(popover.hidden).toBe(false)
+      expect(placed()).toEqual(expectedFor({ x: 148, y: 55 }, { x: 100, y: 40, width: 30, height: 30 }))
+
+      handle.destroy()
+    })
+
+    it('outlines the element while its pin is hovered or focused, and only for pins with a match', async () => {
+      const { card, pin, loadDocument, handle } = await mountWithNotes([
+        note('A', { target: '[data-step]' }),
+        note('B', {}),
+        note('C', { x: 50, y: 60, element: { tag: 'button', selector: '[data-step]', rect: { x: 0, y: 0, width: 1, height: 1 } } }),
+      ])
+      loadDocument('<button data-step></button>', { '[data-step]': { x: 100, y: 40, width: 30, height: 30 } })
+      const highlights = () =>
+        Array.from(card.querySelectorAll<HTMLElement>('.mc-frame .mc-doc-highlight')).map((h) => [
+          h.style.left,
+          h.style.top,
+          h.style.width,
+          h.style.height,
+        ])
+
+      pin('A').dispatchEvent(new Event('pointerenter'))
+      expect(highlights()).toEqual([['98px', '38px', '34px', '34px']])
+      pin('A').dispatchEvent(new Event('pointerleave'))
+      expect(highlights()).toEqual([])
+
+      pin('A').dispatchEvent(new Event('focus'))
+      expect(highlights()).toHaveLength(1)
+      pin('A').dispatchEvent(new Event('blur'))
+      expect(highlights()).toEqual([])
+
+      // Screen-wide and click-pinned notes keep their plain pins.
+      pin('B').dispatchEvent(new Event('pointerenter'))
+      pin('C').dispatchEvent(new Event('pointerenter'))
+      expect(highlights()).toEqual([])
+
+      // A re-render under the pointer never leaves a stale outline behind.
+      pin('A').dispatchEvent(new Event('pointerenter'))
+      card.querySelector('iframe')!.dispatchEvent(new Event('load'))
+      expect(highlights()).toEqual([])
 
       handle.destroy()
     })

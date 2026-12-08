@@ -12,9 +12,9 @@ export interface PopoverPoint {
     top: number;
 }
 /**
- * Place the popover next to the targeted element without covering it: try the four sides of
- * the element (clamped into the viewport) and take the one with the least overlap, then the
- * one closest to the pin. When every side still covers the element (it fills the view), also
+ * Place the popover next to the targeted element without covering it or its pin: try the four
+ * sides of the element, pushed past the pin when it sits outside the element (clamped into the
+ * viewport), and take the one covering element and pin least, then the one closest to the pin. When every side still covers the element (it fills the view), also
  * try the four sides of the pin and take the one covering the pin least, then the closest.
  * All coordinates are root-local screen pixels.
  */
