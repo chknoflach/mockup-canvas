@@ -10,11 +10,11 @@ function isAfter(value, sentAt) {
     const time = Date.parse(value);
     return Number.isFinite(time) && time > sentAt;
 }
-/** An open note (or a user reply on one) arrived after the last send, or nothing was sent yet. */
+/** An open note (or a user reply on one) arrived strictly after `sentAt`; never without a `sentAt`. */
 export function hasNotesNewerThan(openNotes, sentAt) {
     const sent = sentAt ? Date.parse(sentAt) : NaN;
     if (!Number.isFinite(sent))
-        return true;
+        return false;
     return openNotes.some((note) => isAfter(note.createdAt, sent) ||
         (note.replies ?? []).some((reply) => reply.author === 'user' && isAfter(reply.createdAt, sent)));
 }
@@ -43,21 +43,21 @@ export function describeSendButton(notes, state, posting) {
         mode: 'ready',
     };
 }
-/** Read the send fields a host endpoint returned, keeping `current` for any it left out. */
-export function mergeSendState(current, body) {
+/** The send fields a host endpoint returned (only those it set). */
+function readSendFields(body) {
     if (!body || typeof body !== 'object')
-        return current;
+        return {};
     const raw = body;
-    const next = { ...current };
+    const fields = {};
     if (typeof raw.available === 'boolean')
-        next.available = raw.available;
+        fields.available = raw.available;
     if (typeof raw.sending === 'boolean')
-        next.sending = raw.sending;
+        fields.sending = raw.sending;
     if (typeof raw.sentAt === 'string' || raw.sentAt === null)
-        next.sentAt = raw.sentAt;
+        fields.sentAt = raw.sentAt;
     if (typeof raw.lastError === 'string' || raw.lastError === null)
-        next.lastError = raw.lastError;
-    return next;
+        fields.lastError = raw.lastError;
+    return fields;
 }
 async function readJson(res) {
     try {
@@ -68,21 +68,21 @@ async function readJson(res) {
     }
 }
 /** GET the host's send state; an endpoint that does not exist turns the action off. */
-export async function fetchSendState(endpoint, current) {
+async function fetchSendState(endpoint) {
     try {
         const res = await fetch(endpoint, { headers: { Accept: 'application/json' }, cache: 'no-store' });
         if (res.ok)
-            return mergeSendState(current, await readJson(res));
+            return readSendFields(await readJson(res));
         if (res.status === 404 || res.status === 405)
-            return { ...current, available: false };
+            return { available: false };
     }
     catch {
         // Transient: keep the last known state.
     }
-    return current;
+    return {};
 }
-/** POST a send request; a failure keeps the state and records why, so the user can retry. */
-export async function postSend(endpoint, current) {
+/** POST a send request; a failure records why, so the user can retry. */
+async function postSend(endpoint) {
     try {
         const res = await fetch(endpoint, {
             method: 'POST',
@@ -91,12 +91,71 @@ export async function postSend(endpoint, current) {
         });
         const body = await readJson(res);
         if (res.ok)
-            return mergeSendState(current, body);
+            return { lastError: null, ...readSendFields(body) };
         const error = body && typeof body === 'object' ? body.error : null;
-        return { ...current, lastError: typeof error === 'string' && error ? error : `Send failed (${res.status})` };
+        return { lastError: typeof error === 'string' && error ? error : `Send failed (${res.status})` };
     }
     catch {
-        return { ...current, lastError: 'Could not reach the server' };
+        return { lastError: 'Could not reach the server' };
     }
+}
+export const NOTES_NOT_SAVED_ERROR = 'Could not save notes before sending';
+/**
+ * Owns the send state. Every `set`, `refresh` and `send` starts a new epoch, and an async response
+ * is applied only while its epoch is still the latest, so a slow GET or POST never overwrites a
+ * newer push or read.
+ */
+export function createSendController(options) {
+    const { endpoint, flushNotes, onChange } = options;
+    let state = { ...INITIAL_SEND_STATE };
+    let posting = false;
+    let epoch = 0;
+    let disposed = false;
+    const apply = (patch, started) => {
+        if (disposed || started !== epoch)
+            return;
+        state = { ...state, ...patch };
+        onChange();
+    };
+    return {
+        view(notes) {
+            return describeSendButton(notes, { ...state, available: Boolean(endpoint) && state.available }, posting);
+        },
+        set(next) {
+            epoch += 1;
+            state = { ...state, ...next };
+            onChange();
+        },
+        async refresh() {
+            // A send in flight reports its own outcome.
+            if (!endpoint || disposed || posting)
+                return;
+            const started = ++epoch;
+            apply(await fetchSendState(endpoint), started);
+        },
+        async send() {
+            if (!endpoint || disposed || posting)
+                return;
+            const started = ++epoch;
+            posting = true;
+            onChange();
+            let patch;
+            try {
+                patch = (await flushNotes()) ? await postSend(endpoint) : { lastError: NOTES_NOT_SAVED_ERROR };
+            }
+            catch {
+                patch = { lastError: NOTES_NOT_SAVED_ERROR };
+            }
+            posting = false;
+            if (disposed)
+                return;
+            if (started === epoch)
+                state = { ...state, ...patch };
+            onChange();
+        },
+        dispose() {
+            disposed = true;
+        },
+    };
 }
 //# sourceMappingURL=send.js.map

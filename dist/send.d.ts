@@ -8,14 +8,31 @@ export interface SendButtonView {
     /** `ready`: clickable; `posting`: request in flight; `sent`: waiting for the agent. */
     mode: 'ready' | 'posting' | 'sent';
 }
-/** An open note (or a user reply on one) arrived after the last send, or nothing was sent yet. */
+/** An open note (or a user reply on one) arrived strictly after `sentAt`; never without a `sentAt`. */
 export declare function hasNotesNewerThan(openNotes: CanvasNote[], sentAt: string | null | undefined): boolean;
 /** What the "Send to agent" toolbar button shows for the given notes and send state. */
 export declare function describeSendButton(notes: CanvasNote[], state: CanvasSendState, posting: boolean): SendButtonView;
-/** Read the send fields a host endpoint returned, keeping `current` for any it left out. */
-export declare function mergeSendState(current: CanvasSendState, body: unknown): CanvasSendState;
-/** GET the host's send state; an endpoint that does not exist turns the action off. */
-export declare function fetchSendState(endpoint: string, current: CanvasSendState): Promise<CanvasSendState>;
-/** POST a send request; a failure keeps the state and records why, so the user can retry. */
-export declare function postSend(endpoint: string, current: CanvasSendState): Promise<CanvasSendState>;
+export interface SendController {
+    /** The toolbar button for the given notes (always hidden without an endpoint). */
+    view(notes: CanvasNote[]): SendButtonView;
+    /** Merge host-pushed state. */
+    set(next: Partial<CanvasSendState>): void;
+    /** Re-read the state from the endpoint. */
+    refresh(): Promise<void>;
+    /** Store pending note edits, then POST; never POSTs when the notes could not be stored. */
+    send(): Promise<void>;
+    dispose(): void;
+}
+export declare const NOTES_NOT_SAVED_ERROR = "Could not save notes before sending";
+/**
+ * Owns the send state. Every `set`, `refresh` and `send` starts a new epoch, and an async response
+ * is applied only while its epoch is still the latest, so a slow GET or POST never overwrites a
+ * newer push or read.
+ */
+export declare function createSendController(options: {
+    endpoint: string | null;
+    /** Persist queued note edits; `false` when they did not reach the server. */
+    flushNotes: () => Promise<boolean>;
+    onChange: () => void;
+}): SendController;
 //# sourceMappingURL=send.d.ts.map

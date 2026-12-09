@@ -2,7 +2,7 @@ import { computePageLayout, findSpatialNeighbor, } from './layout.js';
 import { docHighlightRect, normalizeDocEntries, resolveDocTargetRects } from './docs.js';
 import { clampDraggedPosition, computePopoverPosition, createNotePopover, } from './note-popover.js';
 import { createStateStore, inspectMockupElement, isPixelPinned, isVisibleNote, nextNoteLetter, noteTargetSelector, placeAnchoredPin, } from './notes.js';
-import { describeSendButton, fetchSendState, INITIAL_SEND_STATE, postSend } from './send.js';
+import { createSendController } from './send.js';
 import { buildDeepLink, parseDeepLink, readStoredScale, resolveTarget, writeStoredScale, } from './url.js';
 import { clampScale, computeFillMockup, computeFitMockup, computeFitViewport, computeNavigateToMockup, computePanToTarget, interpolateViewport, panBy, zoomAtPoint, } from './viewport.js';
 /** Box (mockup-local) a popover keeps clear of when its note has no element to avoid. */
@@ -258,7 +258,7 @@ export function mountMockupCanvas(container, config) {
     const sendLabel = document.createElement('span');
     sendLabel.className = 'mc-send-label';
     sendBtn.append(sendLabel);
-    sendBtn.addEventListener('click', () => void sendNotes());
+    sendBtn.addEventListener('click', () => void sender.send());
     sendGroup.append(sendBtn);
     controls.append(changedGroup, toolsGroup, sendGroup);
     root.appendChild(controls);
@@ -308,10 +308,11 @@ export function mountMockupCanvas(container, config) {
     let hoveredMockupId = null;
     let dragState = null;
     let pendingMutations = 0;
-    let sendState = { ...INITIAL_SEND_STATE };
-    let sendPosting = false;
-    /** Bumped by every send and host push so an older GET never overwrites a newer state. */
-    let sendGeneration = 0;
+    const sender = createSendController({
+        endpoint: sendEndpoint,
+        flushNotes: () => store.flush(),
+        onChange: () => renderSendButton(),
+    });
     let stateGeneration = 0;
     let reloadCounter = 0;
     let destroyed = false;
@@ -335,49 +336,13 @@ export function mountMockupCanvas(container, config) {
         renderSendButton();
     }
     function renderSendButton() {
-        const view = describeSendButton(notes, sendState, sendPosting);
+        const view = sender.view(notes);
         sendGroup.hidden = view.hidden;
         sendBtn.disabled = view.disabled;
         sendBtn.dataset.mcSendMode = view.mode;
         sendLabel.textContent = view.label;
         sendBtn.title = view.title;
         sendBtn.setAttribute('aria-label', view.title || view.label);
-    }
-    function setSendState(next) {
-        sendGeneration += 1;
-        sendState = { ...sendState, ...next };
-        renderSendButton();
-    }
-    async function refreshSendState() {
-        if (!sendEndpoint || destroyed)
-            return;
-        const generation = sendGeneration;
-        const next = await fetchSendState(sendEndpoint, sendState);
-        if (destroyed || sendPosting || generation !== sendGeneration)
-            return;
-        sendState = next;
-        renderSendButton();
-    }
-    /** Persist any queued note edits, then ask the host to hand the open notes to the agent. */
-    async function sendNotes() {
-        if (!sendEndpoint || sendPosting)
-            return;
-        sendPosting = true;
-        sendGeneration += 1;
-        renderSendButton();
-        try {
-            await store.load();
-            const next = await postSend(sendEndpoint, sendState);
-            if (destroyed)
-                return;
-            sendState = next;
-        }
-        finally {
-            sendPosting = false;
-            sendGeneration += 1;
-            if (!destroyed)
-                renderSendButton();
-        }
     }
     /**
      * Apply `updater` optimistically to the local state, then run it against the latest persisted
@@ -1825,7 +1790,7 @@ export function mountMockupCanvas(container, config) {
         if (destroyed || activePopover || pendingMutations > 0 || generation !== stateGeneration)
             return;
         applyPersistedState(loaded);
-        void refreshSendState();
+        void sender.refresh();
     }
     const onWindowFocus = () => {
         void syncPersistedState();
@@ -1958,13 +1923,14 @@ export function mountMockupCanvas(container, config) {
         },
         setPages,
         reloadMockups,
-        setSendState,
-        refreshSendState,
+        setSendState: (state) => sender.set(state),
+        refreshSendState: () => sender.refresh(),
         getNotes: () => [...notes],
         getViewport: () => ({ ...viewport }),
         getActivePageId: () => activePage?.id ?? null,
         destroy() {
             destroyed = true;
+            sender.dispose();
             cancelAnimation();
             cancelViewportFlush();
             teardownPage();

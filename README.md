@@ -74,7 +74,7 @@ The pin finds its element as soon as the screen has loaded and hovering it outli
 
 ### Send to agent
 
-Pass `sendEndpoint` (e.g. `'/__gallery/send'`) and a `Send (N)` button appears beside the tools while there are open notes, so a reviewer can hand them to the agent without going back to chat. The canvas reads `{ available, sending, sentAt, lastError }` from `GET <sendEndpoint>` on mount and as notes sync, and `POST`s `{}` on click (after flushing pending note writes), adopting the JSON it returns. While `sending` it shows `Sent` until a newer open note or user reply arrives; a failed send offers a retry. Hosts can also push state with `setSendState()` or re-read it with `refreshSendState()`.
+Pass `sendEndpoint` (e.g. `'/__gallery/send'`) and a `Send (N)` button appears beside the tools while there are open notes, so a reviewer can hand them to the agent without going back to chat. The canvas reads `{ available, sending, sentAt, lastError }` from `GET <sendEndpoint>` on mount and as notes sync, and `POST`s `{}` on click, adopting the JSON it returns. It POSTs only once pending note writes are saved; if they cannot be saved it offers a retry instead. While `sending` it shows `Sent` until a newer open note or user reply arrives; a failed send offers a retry. Hosts can also push state with `setSendState()` or re-read it with `refreshSendState()`.
 
 ### Empty cells
 

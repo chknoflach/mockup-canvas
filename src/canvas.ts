@@ -22,12 +22,11 @@ import {
   placeAnchoredPin,
   type PinPoint,
 } from './notes.js'
-import { describeSendButton, fetchSendState, INITIAL_SEND_STATE, postSend } from './send.js'
+import { createSendController } from './send.js'
 import type {
   CanvasNote,
   CanvasPage,
   CanvasPersistedState,
-  CanvasSendState,
   MockupCanvasConfig,
   MockupCanvasHandle,
   MockupItem,
@@ -406,7 +405,7 @@ export function mountMockupCanvas(
   const sendLabel = document.createElement('span')
   sendLabel.className = 'mc-send-label'
   sendBtn.append(sendLabel)
-  sendBtn.addEventListener('click', () => void sendNotes())
+  sendBtn.addEventListener('click', () => void sender.send())
   sendGroup.append(sendBtn)
 
   controls.append(changedGroup, toolsGroup, sendGroup)
@@ -459,10 +458,11 @@ export function mountMockupCanvas(
   let hoveredMockupId: string | null = null
   let dragState: { pointerId: number; lastX: number; lastY: number } | null = null
   let pendingMutations = 0
-  let sendState: CanvasSendState = { ...INITIAL_SEND_STATE }
-  let sendPosting = false
-  /** Bumped by every send and host push so an older GET never overwrites a newer state. */
-  let sendGeneration = 0
+  const sender = createSendController({
+    endpoint: sendEndpoint,
+    flushNotes: () => store.flush(),
+    onChange: () => renderSendButton(),
+  })
   let stateGeneration = 0
   let reloadCounter = 0
   let destroyed = false
@@ -488,46 +488,13 @@ export function mountMockupCanvas(
   }
 
   function renderSendButton(): void {
-    const view = describeSendButton(notes, sendState, sendPosting)
+    const view = sender.view(notes)
     sendGroup.hidden = view.hidden
     sendBtn.disabled = view.disabled
     sendBtn.dataset.mcSendMode = view.mode
     sendLabel.textContent = view.label
     sendBtn.title = view.title
     sendBtn.setAttribute('aria-label', view.title || view.label)
-  }
-
-  function setSendState(next: Partial<CanvasSendState>): void {
-    sendGeneration += 1
-    sendState = { ...sendState, ...next }
-    renderSendButton()
-  }
-
-  async function refreshSendState(): Promise<void> {
-    if (!sendEndpoint || destroyed) return
-    const generation = sendGeneration
-    const next = await fetchSendState(sendEndpoint, sendState)
-    if (destroyed || sendPosting || generation !== sendGeneration) return
-    sendState = next
-    renderSendButton()
-  }
-
-  /** Persist any queued note edits, then ask the host to hand the open notes to the agent. */
-  async function sendNotes(): Promise<void> {
-    if (!sendEndpoint || sendPosting) return
-    sendPosting = true
-    sendGeneration += 1
-    renderSendButton()
-    try {
-      await store.load()
-      const next = await postSend(sendEndpoint, sendState)
-      if (destroyed) return
-      sendState = next
-    } finally {
-      sendPosting = false
-      sendGeneration += 1
-      if (!destroyed) renderSendButton()
-    }
   }
 
   /**
@@ -2067,7 +2034,7 @@ export function mountMockupCanvas(
     // A local write started meanwhile: this snapshot may predate it, so wait for the next poll.
     if (destroyed || activePopover || pendingMutations > 0 || generation !== stateGeneration) return
     applyPersistedState(loaded)
-    void refreshSendState()
+    void sender.refresh()
   }
 
   const onWindowFocus = () => {
@@ -2202,13 +2169,14 @@ export function mountMockupCanvas(
     },
     setPages,
     reloadMockups,
-    setSendState,
-    refreshSendState,
+    setSendState: (state) => sender.set(state),
+    refreshSendState: () => sender.refresh(),
     getNotes: () => [...notes],
     getViewport: () => ({ ...viewport }),
     getActivePageId: () => activePage?.id ?? null,
     destroy() {
       destroyed = true
+      sender.dispose()
       cancelAnimation()
       cancelViewportFlush()
       teardownPage()

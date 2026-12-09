@@ -59,7 +59,9 @@ describe('describeSendButton', () => {
       ],
     })
     expect(hasNotesNewerThan([replied], sent.sentAt)).toBe(true)
-    // Equal timestamps are not newer; agent replies never count.
+    // Equal timestamps are not newer; without a sentAt nothing is; agent replies never count.
+    expect(hasNotesNewerThan([note('A')], null)).toBe(false)
+    expect(describeSendButton([note('A')], { ...ready, sending: true }, false)).toMatchObject({ label: 'Sent' })
     expect(hasNotesNewerThan([note('A', { createdAt: sent.sentAt })], sent.sentAt)).toBe(false)
     expect(
       hasNotesNewerThan(
@@ -88,6 +90,7 @@ describe('Send to agent toolbar action', () => {
   })
 
   afterEach(() => {
+    vi.useRealTimers()
     vi.unstubAllGlobals()
   })
 
@@ -132,6 +135,8 @@ describe('Send to agent toolbar action', () => {
   })
 
   it('shows "Send (N)", POSTs on click, and turns "Sent" until a newer note arrives', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-01T09:30:00.000Z'))
     let sendState: CanvasSendState = { ...ready }
     const { handle, group, btn, label, fetchMock } = await mount([note('A'), note('B')], (init) => {
       if (init?.method === 'POST') {
@@ -143,7 +148,6 @@ describe('Send to agent toolbar action', () => {
     await vi.waitFor(() => expect(group.hidden).toBe(false))
     expect(label()).toBe('Send (2)')
     expect(btn.disabled).toBe(false)
-    expect(btn.querySelector('svg')?.getAttribute('width')).toBe('14')
 
     btn.click()
     expect(label()).toBe('Sending…')
@@ -155,6 +159,7 @@ describe('Send to agent toolbar action', () => {
     expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(true)
 
     // The reviewer drops another note after the send: the action is back.
+    vi.setSystemTime(new Date('2026-12-01T10:00:01.000Z'))
     handle.setNoteMode(true)
     const shield = document.querySelector<HTMLElement>('[data-mc-mockup-id="A.1"] .mc-static-shield')!
     shield.dispatchEvent(new MouseEvent('pointerdown', { button: 0, clientX: 50, clientY: 60, bubbles: true }))
@@ -175,6 +180,85 @@ describe('Send to agent toolbar action', () => {
     await vi.waitFor(() => expect(label()).toBe('Retry (1)'))
     expect(btn.disabled).toBe(false)
     expect(btn.title).toContain('Agent offline')
+    handle.destroy()
+  })
+
+  it('never POSTs when pending note writes fail to save, and offers a retry', async () => {
+    const STATE = '/__mockup-canvas/state'
+    window.localStorage.setItem('mockup-canvas:state', JSON.stringify({ notes: [], changedMockups: [] }))
+    const serverNotes = { notes: [note('A')], changedMockups: [] }
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === STATE) return init?.method === 'PUT' ? json({ error: 'busy' }, 503) : json(serverNotes)
+      if (url === SEND) return json(ready)
+      throw new Error(`unexpected fetch ${url}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const container = document.getElementById('root')!
+    const handle = mountMockupCanvas(container, { pages: PAGES, stateEndpoint: STATE, sendEndpoint: SEND })
+    const btn = container.querySelector<HTMLButtonElement>('.mc-send-btn')!
+    const label = () => btn.querySelector('.mc-send-label')!.textContent
+    await vi.waitFor(() => expect(label()).toBe('Send (1)'))
+
+    // A new note whose PUT fails stays queued locally.
+    handle.setNoteMode(true)
+    const shield = document.querySelector<HTMLElement>('[data-mc-mockup-id="A.1"] .mc-static-shield')!
+    shield.dispatchEvent(new MouseEvent('pointerdown', { button: 0, clientX: 50, clientY: 60, bubbles: true }))
+    document.querySelector<HTMLTextAreaElement>('.mc-note-input')!.value = 'Unsaved'
+    document.querySelector<HTMLButtonElement>('.mc-note-submit')!.click()
+    await vi.waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(true))
+    await vi.waitFor(() => expect(label()).toBe('Send (2)'))
+
+    const putsBefore = fetchMock.mock.calls.filter(([, init]) => init?.method === 'PUT').length
+    btn.click()
+    await vi.waitFor(() => expect(label()).toBe('Retry (2)'))
+    expect(btn.disabled).toBe(false)
+    expect(btn.title).toContain('Could not save notes before sending')
+    // The send flushed (and retried the PUT) but never reached the send endpoint.
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'PUT').length).toBeGreaterThan(putsBefore)
+    expect(fetchMock.mock.calls.some(([url, init]) => url === SEND && init?.method === 'POST')).toBe(false)
+    handle.destroy()
+  })
+
+  it('a slow refresh or POST never overwrites a newer setSendState()', async () => {
+    const pending: Array<(res: Response) => void> = []
+    let deferred = false
+    const { handle, btn, label } = await mount([note('A')], () =>
+      deferred ? new Promise<Response>((resolve) => pending.push(resolve)) : json(ready),
+    )
+    await vi.waitFor(() => expect(label()).toBe('Send (1)'))
+    deferred = true
+    const pushed = { sending: true, sentAt: '2026-12-01T10:00:00.000Z' }
+
+    // Refresh started, then the host pushes; the older GET lands last.
+    const refresh = handle.refreshSendState()
+    await vi.waitFor(() => expect(pending).toHaveLength(1))
+    handle.setSendState(pushed)
+    expect(label()).toBe('Sent')
+    pending.shift()!(json(ready))
+    await refresh
+    expect(label()).toBe('Sent')
+
+    // POST started, then the host pushes; the delayed POST failure lands last.
+    handle.setSendState({ sending: false })
+    expect(label()).toBe('Send (1)')
+    btn.click()
+    await vi.waitFor(() => expect(pending).toHaveLength(1))
+    expect(label()).toBe('Sending…')
+    handle.setSendState(pushed)
+    pending.shift()!(json({ error: 'Agent offline' }, 503))
+    await vi.waitFor(() => expect(label()).toBe('Sent'))
+    expect(btn.title).not.toContain('Agent offline')
+    handle.destroy()
+  })
+
+  it('stays hidden without a sendEndpoint even when set available', async () => {
+    vi.stubGlobal('fetch', vi.fn())
+    const container = document.getElementById('root')!
+    window.localStorage.setItem('mockup-canvas:state', JSON.stringify({ notes: [note('A')], changedMockups: [] }))
+    const handle = mountMockupCanvas(container, { pages: PAGES, stateEndpoint: false })
+    await vi.waitFor(() => expect(handle.getNotes()).toHaveLength(1))
+    handle.setSendState({ available: true })
+    expect(container.querySelector<HTMLElement>('.mc-send-group')!.hidden).toBe(true)
     handle.destroy()
   })
 

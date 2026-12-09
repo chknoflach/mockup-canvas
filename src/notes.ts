@@ -333,6 +333,11 @@ export interface StateStore {
    * `mutate()` or `load()`; stale local state is never PUT.
    */
   mutate(updater: (current: CanvasPersistedState) => CanvasPersistedState): Promise<CanvasPersistedState>
+  /**
+   * Wait for every queued edit to reach the server. Resolves `true` once none is left pending,
+   * `false` when an edit could not be stored (server unreachable, or remote sync turned off).
+   */
+  flush(): Promise<boolean>
 }
 
 function isStateShape(raw: unknown): boolean {
@@ -470,6 +475,14 @@ export function createStateStore(endpoint: string | false, storageKey = LOCAL_ST
         if (!remoteEnabled()) return optimistic
         pendingUpdaters.push(updater)
         return flushPending()
+      })
+    },
+
+    flush(): Promise<boolean> {
+      return enqueue(async () => {
+        if (pendingUpdaters.length === 0) return true
+        await flushPending()
+        return pendingUpdaters.length === 0 && remoteEnabled()
       })
     },
   }

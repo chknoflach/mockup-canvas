@@ -22,10 +22,10 @@ function isAfter(value: string | undefined, sentAt: number): boolean {
   return Number.isFinite(time) && time > sentAt
 }
 
-/** An open note (or a user reply on one) arrived after the last send, or nothing was sent yet. */
+/** An open note (or a user reply on one) arrived strictly after `sentAt`; never without a `sentAt`. */
 export function hasNotesNewerThan(openNotes: CanvasNote[], sentAt: string | null | undefined): boolean {
   const sent = sentAt ? Date.parse(sentAt) : NaN
-  if (!Number.isFinite(sent)) return true
+  if (!Number.isFinite(sent)) return false
   return openNotes.some(
     (note) =>
       isAfter(note.createdAt, sent) ||
@@ -63,16 +63,16 @@ export function describeSendButton(
   }
 }
 
-/** Read the send fields a host endpoint returned, keeping `current` for any it left out. */
-export function mergeSendState(current: CanvasSendState, body: unknown): CanvasSendState {
-  if (!body || typeof body !== 'object') return current
+/** The send fields a host endpoint returned (only those it set). */
+function readSendFields(body: unknown): Partial<CanvasSendState> {
+  if (!body || typeof body !== 'object') return {}
   const raw = body as Record<string, unknown>
-  const next = { ...current }
-  if (typeof raw.available === 'boolean') next.available = raw.available
-  if (typeof raw.sending === 'boolean') next.sending = raw.sending
-  if (typeof raw.sentAt === 'string' || raw.sentAt === null) next.sentAt = raw.sentAt
-  if (typeof raw.lastError === 'string' || raw.lastError === null) next.lastError = raw.lastError
-  return next
+  const fields: Partial<CanvasSendState> = {}
+  if (typeof raw.available === 'boolean') fields.available = raw.available
+  if (typeof raw.sending === 'boolean') fields.sending = raw.sending
+  if (typeof raw.sentAt === 'string' || raw.sentAt === null) fields.sentAt = raw.sentAt
+  if (typeof raw.lastError === 'string' || raw.lastError === null) fields.lastError = raw.lastError
+  return fields
 }
 
 async function readJson(res: Response): Promise<unknown> {
@@ -84,19 +84,19 @@ async function readJson(res: Response): Promise<unknown> {
 }
 
 /** GET the host's send state; an endpoint that does not exist turns the action off. */
-export async function fetchSendState(endpoint: string, current: CanvasSendState): Promise<CanvasSendState> {
+async function fetchSendState(endpoint: string): Promise<Partial<CanvasSendState>> {
   try {
     const res = await fetch(endpoint, { headers: { Accept: 'application/json' }, cache: 'no-store' })
-    if (res.ok) return mergeSendState(current, await readJson(res))
-    if (res.status === 404 || res.status === 405) return { ...current, available: false }
+    if (res.ok) return readSendFields(await readJson(res))
+    if (res.status === 404 || res.status === 405) return { available: false }
   } catch {
     // Transient: keep the last known state.
   }
-  return current
+  return {}
 }
 
-/** POST a send request; a failure keeps the state and records why, so the user can retry. */
-export async function postSend(endpoint: string, current: CanvasSendState): Promise<CanvasSendState> {
+/** POST a send request; a failure records why, so the user can retry. */
+async function postSend(endpoint: string): Promise<Partial<CanvasSendState>> {
   try {
     const res = await fetch(endpoint, {
       method: 'POST',
@@ -104,10 +104,88 @@ export async function postSend(endpoint: string, current: CanvasSendState): Prom
       body: '{}',
     })
     const body = await readJson(res)
-    if (res.ok) return mergeSendState(current, body)
+    if (res.ok) return { lastError: null, ...readSendFields(body) }
     const error = body && typeof body === 'object' ? (body as Record<string, unknown>).error : null
-    return { ...current, lastError: typeof error === 'string' && error ? error : `Send failed (${res.status})` }
+    return { lastError: typeof error === 'string' && error ? error : `Send failed (${res.status})` }
   } catch {
-    return { ...current, lastError: 'Could not reach the server' }
+    return { lastError: 'Could not reach the server' }
+  }
+}
+
+export interface SendController {
+  /** The toolbar button for the given notes (always hidden without an endpoint). */
+  view(notes: CanvasNote[]): SendButtonView
+  /** Merge host-pushed state. */
+  set(next: Partial<CanvasSendState>): void
+  /** Re-read the state from the endpoint. */
+  refresh(): Promise<void>
+  /** Store pending note edits, then POST; never POSTs when the notes could not be stored. */
+  send(): Promise<void>
+  dispose(): void
+}
+
+export const NOTES_NOT_SAVED_ERROR = 'Could not save notes before sending'
+
+/**
+ * Owns the send state. Every `set`, `refresh` and `send` starts a new epoch, and an async response
+ * is applied only while its epoch is still the latest, so a slow GET or POST never overwrites a
+ * newer push or read.
+ */
+export function createSendController(options: {
+  endpoint: string | null
+  /** Persist queued note edits; `false` when they did not reach the server. */
+  flushNotes: () => Promise<boolean>
+  onChange: () => void
+}): SendController {
+  const { endpoint, flushNotes, onChange } = options
+  let state: CanvasSendState = { ...INITIAL_SEND_STATE }
+  let posting = false
+  let epoch = 0
+  let disposed = false
+
+  const apply = (patch: Partial<CanvasSendState>, started: number): void => {
+    if (disposed || started !== epoch) return
+    state = { ...state, ...patch }
+    onChange()
+  }
+
+  return {
+    view(notes) {
+      return describeSendButton(notes, { ...state, available: Boolean(endpoint) && state.available }, posting)
+    },
+
+    set(next) {
+      epoch += 1
+      state = { ...state, ...next }
+      onChange()
+    },
+
+    async refresh() {
+      // A send in flight reports its own outcome.
+      if (!endpoint || disposed || posting) return
+      const started = ++epoch
+      apply(await fetchSendState(endpoint), started)
+    },
+
+    async send() {
+      if (!endpoint || disposed || posting) return
+      const started = ++epoch
+      posting = true
+      onChange()
+      let patch: Partial<CanvasSendState>
+      try {
+        patch = (await flushNotes()) ? await postSend(endpoint) : { lastError: NOTES_NOT_SAVED_ERROR }
+      } catch {
+        patch = { lastError: NOTES_NOT_SAVED_ERROR }
+      }
+      posting = false
+      if (disposed) return
+      if (started === epoch) state = { ...state, ...patch }
+      onChange()
+    },
+
+    dispose() {
+      disposed = true
+    },
   }
 }
