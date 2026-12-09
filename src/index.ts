@@ -20,6 +20,7 @@ export {
   isVisibleNote,
   nextNoteLetter,
 } from './notes.js'
+export { describeSendButton, hasNotesNewerThan } from './send.js'
 export { buildDeepLink, parseDeepLink, resolveTarget } from './url.js'
 export {
   clampScale,
@@ -37,6 +38,7 @@ export type {
   CanvasNote,
   CanvasPage,
   CanvasPersistedState,
+  CanvasSendState,
   MockupCanvasConfig,
   MockupCanvasHandle,
   MockupDocEntry,

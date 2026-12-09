@@ -134,6 +134,24 @@ export interface MockupCanvasConfig {
   storageKey?: string
   /** Dev-server endpoint for persisting notes and turn-change state. Defaults to "/__mockup-canvas/state". */
   stateEndpoint?: string | false
+  /**
+   * Host endpoint behind the "Send to agent" toolbar action (e.g. "/__gallery/send"). The canvas
+   * reads `CanvasSendState` from `GET` on mount and as notes sync, and `POST`s `{}` on click.
+   * Defaults to `false` (no action).
+   */
+  sendEndpoint?: string | false
+}
+
+/** Whether open notes can be, are being, or were sent to the agent (from the host's send endpoint). */
+export interface CanvasSendState {
+  /** The host can deliver notes to an agent right now; the action is hidden otherwise. */
+  available: boolean
+  /** Notes were sent and the agent has not finished with them yet. */
+  sending: boolean
+  /** ISO time of the last send; open notes or user replies after it re-enable the action. */
+  sentAt?: string | null
+  /** Why the last send failed; shown with a retry. */
+  lastError?: string | null
 }
 
 export interface Viewport {
@@ -185,6 +203,10 @@ export interface MockupCanvasHandle {
    * arguments, only the given mockup IDs otherwise (an empty list reloads nothing).
    */
   reloadMockups(mockupIds?: string[]): void
+  /** Update the "Send to agent" action from host-pushed state (merged into the current state). */
+  setSendState(state: Partial<CanvasSendState>): void
+  /** Re-read the send state from `sendEndpoint` (no-op without one). */
+  refreshSendState(): Promise<void>
   /** Read all current notes (open, answered and resolved). */
   getNotes(): CanvasNote[]
   /** Read the current viewport transform. */

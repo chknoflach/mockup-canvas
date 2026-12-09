@@ -1,1 +1,1 @@
-{"version":3,"file":"canvas.d.ts","sourceRoot":"","sources":["../src/canvas.ts"],"names":[],"mappings":"AAwBA,OAAO,KAAK,EAIV,kBAAkB,EAClB,kBAAkB,EAMnB,MAAM,YAAY,CAAA;AAwHnB,wBAAgB,iBAAiB,CAC/B,SAAS,EAAE,WAAW,EACtB,MAAM,EAAE,kBAAkB,GACzB,kBAAkB,CA+8DpB"}
+{"version":3,"file":"canvas.d.ts","sourceRoot":"","sources":["../src/canvas.ts"],"names":[],"mappings":"AAyBA,OAAO,KAAK,EAKV,kBAAkB,EAClB,kBAAkB,EAMnB,MAAM,YAAY,CAAA;AA6HnB,wBAAgB,iBAAiB,CAC/B,SAAS,EAAE,WAAW,EACtB,MAAM,EAAE,kBAAkB,GACzB,kBAAkB,CAqhEpB"}
