@@ -62,6 +62,11 @@ export interface StateStore {
      * `mutate()` or `load()`; stale local state is never PUT.
      */
     mutate(updater: (current: CanvasPersistedState) => CanvasPersistedState): Promise<CanvasPersistedState>;
+    /**
+     * Wait for every queued edit to reach the server. Resolves `true` once none is left pending,
+     * `false` when an edit could not be stored (server unreachable, or remote sync turned off).
+     */
+    flush(): Promise<boolean>;
 }
 export declare function createStateStore(endpoint: string | false, storageKey?: string): StateStore;
 //# sourceMappingURL=notes.d.ts.map

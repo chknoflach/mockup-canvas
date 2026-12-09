@@ -404,6 +404,14 @@ export function createStateStore(endpoint, storageKey = LOCAL_STATE_KEY) {
                 return flushPending();
             });
         },
+        flush() {
+            return enqueue(async () => {
+                if (pendingUpdaters.length === 0)
+                    return true;
+                await flushPending();
+                return pendingUpdaters.length === 0 && remoteEnabled();
+            });
+        },
     };
 }
 //# sourceMappingURL=notes.js.map

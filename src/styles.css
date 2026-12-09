@@ -348,6 +348,41 @@
   padding: 0;
 }
 
+/* "Send to agent": a single labelled segment beside the tools */
+.mc-send-btn {
+  padding: 0 11px 0 10px;
+  color: var(--mc-text);
+}
+
+.mc-send-btn:first-child:last-child {
+  border-radius: 7px;
+}
+
+.mc-send-btn:disabled {
+  cursor: default;
+}
+
+.mc-send-btn:disabled:hover {
+  background: transparent;
+}
+
+.mc-send-btn[data-mc-send-mode='posting'],
+.mc-send-btn[data-mc-send-mode='sent'] {
+  color: var(--mc-text-muted);
+}
+
+.mc-send-btn[data-mc-send-mode='sent'] {
+  background: var(--mc-surface-muted);
+}
+
+.mc-send-btn[data-mc-send-mode='sent']:hover {
+  background: var(--mc-surface-muted);
+}
+
+.mc-send-label {
+  white-space: nowrap;
+}
+
 .mc-changed-dot {
   width: 8px;
   height: 8px;

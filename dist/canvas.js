@@ -2,6 +2,7 @@ import { computePageLayout, findSpatialNeighbor, } from './layout.js';
 import { docHighlightRect, normalizeDocEntries, resolveDocTargetRects } from './docs.js';
 import { clampDraggedPosition, computePopoverPosition, createNotePopover, } from './note-popover.js';
 import { createStateStore, inspectMockupElement, isPixelPinned, isVisibleNote, nextNoteLetter, noteTargetSelector, placeAnchoredPin, } from './notes.js';
+import { createSendController } from './send.js';
 import { buildDeepLink, parseDeepLink, readStoredScale, resolveTarget, writeStoredScale, } from './url.js';
 import { clampScale, computeFillMockup, computeFitMockup, computeFitViewport, computeNavigateToMockup, computePanToTarget, interpolateViewport, panBy, zoomAtPoint, } from './viewport.js';
 /** Box (mockup-local) a popover keeps clear of when its note has no element to avoid. */
@@ -40,6 +41,10 @@ const CHANGES_MODE_ICON_SVG = `<svg class="mc-changed-mode-icon" width="15" heig
   <path d="M8 2.5v3M8 10.5v3M2.5 8h3M10.5 8h3" />
   <circle cx="8" cy="8" r="2" />
 </svg>`;
+const SEND_ICON_SVG = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  <path d="M14 2 7 9" />
+  <path d="M14 2 9.5 14 7 9 2 6.5 14 2Z" />
+</svg>`;
 const ANIMATION_MS = 220;
 const DEFAULT_STATE_ENDPOINT = '/__mockup-canvas/state';
 const STATE_POLL_MS = 3000;
@@ -51,6 +56,7 @@ export function mountMockupCanvas(container, config) {
     const storageKey = config.storageKey ?? 'mockup-canvas:scale';
     const stateEndpoint = config.stateEndpoint === undefined ? DEFAULT_STATE_ENDPOINT : config.stateEndpoint;
     const store = createStateStore(stateEndpoint);
+    const sendEndpoint = config.sendEndpoint || null;
     const shell = document.createElement('div');
     shell.className = 'mc-shell';
     if (config.theme && config.theme !== 'auto') {
@@ -241,7 +247,20 @@ export function mountMockupCanvas(container, config) {
     recenterBtn.innerHTML = RECENTER_ICON_SVG;
     recenterBtn.addEventListener('click', () => recenter(true));
     toolsGroup.append(docsBtn, noteModeBtn, recenterBtn);
-    controls.append(changedGroup, toolsGroup);
+    // "Send to agent": shown only while there are open notes to send (or a send to report on)
+    const sendGroup = document.createElement('div');
+    sendGroup.className = 'mc-control-group mc-send-group';
+    sendGroup.hidden = true;
+    const sendBtn = document.createElement('button');
+    sendBtn.type = 'button';
+    sendBtn.className = 'mc-seg-btn mc-send-btn';
+    sendBtn.innerHTML = SEND_ICON_SVG;
+    const sendLabel = document.createElement('span');
+    sendLabel.className = 'mc-send-label';
+    sendBtn.append(sendLabel);
+    sendBtn.addEventListener('click', () => void sender.send());
+    sendGroup.append(sendBtn);
+    controls.append(changedGroup, toolsGroup, sendGroup);
     root.appendChild(controls);
     // Floating screen-space note popover (bare input or reply thread)
     const popover = createNotePopover({
@@ -289,6 +308,11 @@ export function mountMockupCanvas(container, config) {
     let hoveredMockupId = null;
     let dragState = null;
     let pendingMutations = 0;
+    const sender = createSendController({
+        endpoint: sendEndpoint,
+        flushNotes: () => store.flush(),
+        onChange: () => renderSendButton(),
+    });
     let stateGeneration = 0;
     let reloadCounter = 0;
     let destroyed = false;
@@ -309,6 +333,16 @@ export function mountMockupCanvas(container, config) {
         dynamicChangedMockups = new Set(state.changedMockups);
         renderChangedStates();
         renderNotePins();
+        renderSendButton();
+    }
+    function renderSendButton() {
+        const view = sender.view(notes);
+        sendGroup.hidden = view.hidden;
+        sendBtn.disabled = view.disabled;
+        sendBtn.dataset.mcSendMode = view.mode;
+        sendLabel.textContent = view.label;
+        sendBtn.title = view.title;
+        sendBtn.setAttribute('aria-label', view.title || view.label);
     }
     /**
      * Apply `updater` optimistically to the local state, then run it against the latest persisted
@@ -1756,6 +1790,7 @@ export function mountMockupCanvas(container, config) {
         if (destroyed || activePopover || pendingMutations > 0 || generation !== stateGeneration)
             return;
         applyPersistedState(loaded);
+        void sender.refresh();
     }
     const onWindowFocus = () => {
         void syncPersistedState();
@@ -1869,6 +1904,8 @@ export function mountMockupCanvas(container, config) {
         }
     }
     mountInitialPage();
+    renderSendButton();
+    // Also reads the send state once notes have loaded.
     void syncPersistedState();
     return {
         goTo,
@@ -1886,11 +1923,14 @@ export function mountMockupCanvas(container, config) {
         },
         setPages,
         reloadMockups,
+        setSendState: (state) => sender.set(state),
+        refreshSendState: () => sender.refresh(),
         getNotes: () => [...notes],
         getViewport: () => ({ ...viewport }),
         getActivePageId: () => activePage?.id ?? null,
         destroy() {
             destroyed = true;
+            sender.dispose();
             cancelAnimation();
             cancelViewportFlush();
             teardownPage();

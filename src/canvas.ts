@@ -22,6 +22,7 @@ import {
   placeAnchoredPin,
   type PinPoint,
 } from './notes.js'
+import { createSendController } from './send.js'
 import type {
   CanvasNote,
   CanvasPage,
@@ -98,6 +99,11 @@ const CHANGES_MODE_ICON_SVG = `<svg class="mc-changed-mode-icon" width="15" heig
   <circle cx="8" cy="8" r="2" />
 </svg>`
 
+const SEND_ICON_SVG = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  <path d="M14 2 7 9" />
+  <path d="M14 2 9.5 14 7 9 2 6.5 14 2Z" />
+</svg>`
+
 const ANIMATION_MS = 220
 const DEFAULT_STATE_ENDPOINT = '/__mockup-canvas/state'
 const STATE_POLL_MS = 3000
@@ -163,6 +169,7 @@ export function mountMockupCanvas(
   const stateEndpoint =
     config.stateEndpoint === undefined ? DEFAULT_STATE_ENDPOINT : config.stateEndpoint
   const store = createStateStore(stateEndpoint)
+  const sendEndpoint = config.sendEndpoint || null
 
   const shell = document.createElement('div')
   shell.className = 'mc-shell'
@@ -385,7 +392,23 @@ export function mountMockupCanvas(
   recenterBtn.addEventListener('click', () => recenter(true))
 
   toolsGroup.append(docsBtn, noteModeBtn, recenterBtn)
-  controls.append(changedGroup, toolsGroup)
+
+  // "Send to agent": shown only while there are open notes to send (or a send to report on)
+  const sendGroup = document.createElement('div')
+  sendGroup.className = 'mc-control-group mc-send-group'
+  sendGroup.hidden = true
+
+  const sendBtn = document.createElement('button')
+  sendBtn.type = 'button'
+  sendBtn.className = 'mc-seg-btn mc-send-btn'
+  sendBtn.innerHTML = SEND_ICON_SVG
+  const sendLabel = document.createElement('span')
+  sendLabel.className = 'mc-send-label'
+  sendBtn.append(sendLabel)
+  sendBtn.addEventListener('click', () => void sender.send())
+  sendGroup.append(sendBtn)
+
+  controls.append(changedGroup, toolsGroup, sendGroup)
   root.appendChild(controls)
 
   // Floating screen-space note popover (bare input or reply thread)
@@ -435,6 +458,11 @@ export function mountMockupCanvas(
   let hoveredMockupId: string | null = null
   let dragState: { pointerId: number; lastX: number; lastY: number } | null = null
   let pendingMutations = 0
+  const sender = createSendController({
+    endpoint: sendEndpoint,
+    flushNotes: () => store.flush(),
+    onChange: () => renderSendButton(),
+  })
   let stateGeneration = 0
   let reloadCounter = 0
   let destroyed = false
@@ -456,6 +484,17 @@ export function mountMockupCanvas(
     dynamicChangedMockups = new Set(state.changedMockups)
     renderChangedStates()
     renderNotePins()
+    renderSendButton()
+  }
+
+  function renderSendButton(): void {
+    const view = sender.view(notes)
+    sendGroup.hidden = view.hidden
+    sendBtn.disabled = view.disabled
+    sendBtn.dataset.mcSendMode = view.mode
+    sendLabel.textContent = view.label
+    sendBtn.title = view.title
+    sendBtn.setAttribute('aria-label', view.title || view.label)
   }
 
   /**
@@ -1995,6 +2034,7 @@ export function mountMockupCanvas(
     // A local write started meanwhile: this snapshot may predate it, so wait for the next poll.
     if (destroyed || activePopover || pendingMutations > 0 || generation !== stateGeneration) return
     applyPersistedState(loaded)
+    void sender.refresh()
   }
 
   const onWindowFocus = () => {
@@ -2109,6 +2149,8 @@ export function mountMockupCanvas(
   }
 
   mountInitialPage()
+  renderSendButton()
+  // Also reads the send state once notes have loaded.
   void syncPersistedState()
 
   return {
@@ -2127,11 +2169,14 @@ export function mountMockupCanvas(
     },
     setPages,
     reloadMockups,
+    setSendState: (state) => sender.set(state),
+    refreshSendState: () => sender.refresh(),
     getNotes: () => [...notes],
     getViewport: () => ({ ...viewport }),
     getActivePageId: () => activePage?.id ?? null,
     destroy() {
       destroyed = true
+      sender.dispose()
       cancelAnimation()
       cancelViewportFlush()
       teardownPage()
